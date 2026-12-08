@@ -1,0 +1,410 @@
+#include "FieldView.h"
+
+#include <cmath>
+
+namespace
+{
+    constexpr int divisions[] { 2, 4, 8, 16, 32 };
+
+    juce::String divisionLabel (int division) { return "1/" + juce::String (division); }
+
+    // Menu item IDs
+    enum MenuIds
+    {
+        addClockBase = 100,      // + division
+        clockDivisionBase = 200, // + division
+        euclidOff = 300, euclid38, euclid516, euclid716, euclid1116,
+        probabilityBase = 400,   // + percent
+        speedHalf = 500, speedOne, speedTwo, speedQuarter,
+        changeNever = 600, changeRare, changeSometimes, changeOften,
+        removeItem = 900
+    };
+}
+
+FieldView::FieldView (f13ld::FieldModel& f, f13ld::Engine& e, f13ld::SamplePool& p)
+    : field (f), engine (e), pool (p)
+{
+    setOpaque (true);
+}
+
+void FieldView::setTheme (const Theme& t)
+{
+    theme = t;
+    repaint();
+}
+
+juce::Rectangle<float> FieldView::fieldArea() const
+{
+    return getLocalBounds().toFloat().reduced (playerSize * 0.6f);
+}
+
+juce::Point<double> FieldView::toField (juce::Point<float> p) const
+{
+    const auto a = fieldArea();
+    return { juce::jlimit (0.0, 1.0, static_cast<double> ((p.x - a.getX()) / a.getWidth())),
+             juce::jlimit (0.0, 1.0, static_cast<double> ((p.y - a.getY()) / a.getHeight())) };
+}
+
+juce::Point<float> FieldView::toScreen (double x, double y) const
+{
+    const auto a = fieldArea();
+    return { a.getX() + static_cast<float> (x) * a.getWidth(), a.getY() + static_cast<float> (y) * a.getHeight() };
+}
+
+FieldView::Hit FieldView::hitAt (juce::Point<float> p) const
+{
+    // Clocks sit on top, so they win when both overlap.
+    for (const auto& k : field.getClocks())
+        if (toScreen (k.x, k.y).getDistanceFrom (p) < clockSize)
+            return { Hit::Kind::clock, k.id };
+
+    const auto& players = field.getPlayers();
+    for (auto it = players.rbegin(); it != players.rend(); ++it)
+    {
+        const auto c = toScreen (it->x, it->y);
+        if (juce::Rectangle<float> (playerSize, playerSize).withCentre (c).contains (p))
+            return { Hit::Kind::player, it->id };
+    }
+
+    return {};
+}
+
+const juce::Path& FieldView::sigilFor (const f13ld::SampleData* sample)
+{
+    if (auto it = sigils.find (sample); it != sigils.end())
+        return it->second;
+
+    juce::Path path;
+
+    if (sample != nullptr && sample->length() > 0)
+    {
+        constexpr int bands = 48;
+        std::array<float, bands> rms {};
+        float maxRms = 1.0e-6f;
+        const auto len = sample->length();
+
+        for (int b = 0; b < bands; ++b)
+        {
+            const auto from = len * static_cast<std::size_t> (b) / bands;
+            const auto to = juce::jmax (from + 1, len * static_cast<std::size_t> (b + 1) / bands);
+            double sum = 0.0;
+
+            for (auto i = from; i < to && i < len; ++i)
+                sum += static_cast<double> (sample->left[i]) * sample->left[i];
+
+            rms[static_cast<std::size_t> (b)] = static_cast<float> (std::sqrt (sum / static_cast<double> (to - from)));
+            maxRms = juce::jmax (maxRms, rms[static_cast<std::size_t> (b)]);
+        }
+
+        for (int b = 0; b < bands; ++b)
+        {
+            const float angle = juce::MathConstants<float>::twoPi * static_cast<float> (b) / bands;
+            const float radius = 0.25f + 0.75f * rms[static_cast<std::size_t> (b)] / maxRms;
+            const juce::Point<float> pt (radius * std::sin (angle), -radius * std::cos (angle));
+
+            if (b == 0) path.startNewSubPath (pt);
+            else        path.lineTo (pt);
+        }
+
+        path.closeSubPath();
+    }
+
+    return sigils.emplace (sample, std::move (path)).first->second;
+}
+
+void FieldView::resized()
+{
+    const auto a = fieldArea();
+    if (a.getHeight() > 0.0f)
+        field.setAspectRatio (static_cast<double> (a.getWidth() / a.getHeight()));
+}
+
+void FieldView::paint (juce::Graphics& g)
+{
+    g.fillAll (theme.background);
+
+    // Grid of quiet dots
+    g.setColour (theme.grid);
+    const auto area = fieldArea();
+    for (int i = 0; i <= 16; ++i)
+        for (int j = 0; j <= 10; ++j)
+            g.fillEllipse (juce::Rectangle<float> (2.0f, 2.0f).withCentre ({ area.getX() + area.getWidth() * static_cast<float> (i) / 16.0f,
+                                                                               area.getY() + area.getHeight() * static_cast<float> (j) / 10.0f }));
+
+    // Links from each player to the clock that drives it
+    for (const auto& p : field.getPlayers())
+    {
+        if (const auto* k = field.findClock (field.clockFor (p)))
+        {
+            g.setColour (theme.link.withAlpha (0.55f));
+            g.drawLine (juce::Line<float> (toScreen (p.x, p.y), toScreen (k->x, k->y)), 1.0f);
+        }
+    }
+
+    for (const auto& k : field.getClocks())
+        drawClock (g, k);
+
+    for (const auto& p : field.getPlayers())
+        drawPlayer (g, p);
+
+    if (field.getPlayers().empty())
+    {
+        g.setColour (theme.quiet);
+        g.setFont (juce::FontOptions (14.0f));
+        g.drawFittedText (juce::String::fromUTF8 ("Drop audio files here  \xc2\xb7  double-click for a clock  \xc2\xb7  right-click for options"),
+                          getLocalBounds().reduced (40), juce::Justification::centred, 2);
+    }
+}
+
+void FieldView::drawClock (juce::Graphics& g, const f13ld::FieldModel::ClockObject& k)
+{
+    const auto c = toScreen (k.x, k.y);
+    const auto area = fieldArea();
+    const float rx = static_cast<float> (k.radius) * area.getHeight();
+    const float ry = rx;
+
+    // Reach: measured in units of the field height, so it is a true circle.
+    g.setColour (theme.accent.withAlpha (0.07f));
+    g.fillEllipse (c.x - rx, c.y - ry, rx * 2.0f, ry * 2.0f);
+    g.setColour (theme.accent.withAlpha (0.35f));
+    g.drawEllipse (c.x - rx, c.y - ry, rx * 2.0f, ry * 2.0f, 1.0f);
+
+    // Pulse on the beat
+    const double beat = engine.beatPosition();
+    const double stepBeats = 4.0 / k.division;
+    const auto phase = static_cast<float> (std::fmod (beat, stepBeats) / stepBeats);
+    const float pulse = engine.isPlaying() ? 1.0f - phase : 0.0f;
+
+    juce::Path diamond;
+    const float s = clockSize * 0.5f + 3.0f * pulse;
+    diamond.addQuadrilateral (c.x, c.y - s, c.x + s, c.y, c.x, c.y + s, c.x - s, c.y);
+    g.setColour (theme.accent);
+    g.fillPath (diamond);
+
+    g.setColour (theme.ink);
+    g.setFont (juce::FontOptions (11.0f));
+    juce::String label = divisionLabel (k.division);
+    if (k.steps > 1)
+        label << "  E(" << k.hits << "," << k.steps << ")";
+    if (k.probability < 0.999)
+        label << "  " << juce::roundToInt (k.probability * 100.0) << "%";
+    g.drawText (label, juce::Rectangle<float> (120.0f, 14.0f).withCentre ({ c.x, c.y + s + 12.0f }),
+                juce::Justification::centred);
+}
+
+void FieldView::drawPlayer (juce::Graphics& g, const f13ld::FieldModel::PlayerObject& p)
+{
+    const auto c = toScreen (p.x, p.y);
+    const auto box = juce::Rectangle<float> (playerSize, playerSize).withCentre (c);
+
+    auto& level = smoothedPeaks[static_cast<std::size_t> (p.id)];
+    level = juce::jmax (engine.playerPeak (p.id), level * 0.85f);
+    const float activity = juce::jlimit (0.0f, 1.0f, std::sqrt (level) * 1.6f);
+
+    const bool thermal = theme.name == "Thermal map";
+    const auto fill = thermal ? heat (activity) : theme.ink.withAlpha (0.08f + 0.5f * activity);
+
+    g.setColour (fill);
+    g.fillRect (box);
+    g.setColour (theme.ink);
+    g.drawRect (box, 1.0f);
+
+    const auto* sample = pool.get (p.sampleSlot);
+    const auto& sigil = sigilFor (sample);
+    const float scale = playerSize * 0.4f;
+    g.setColour (thermal ? theme.background : theme.ink);
+    g.strokePath (sigil, juce::PathStrokeType (1.2f),
+                  juce::AffineTransform::scale (scale).translated (c.x, c.y));
+
+    if (sample != nullptr)
+    {
+        g.setColour (theme.quiet);
+        g.setFont (juce::FontOptions (10.0f));
+        g.drawText (juce::String (sample->name).substring (0, 14),
+                    juce::Rectangle<float> (90.0f, 12.0f).withCentre ({ c.x, box.getBottom() + 9.0f }),
+                    juce::Justification::centred);
+    }
+}
+
+void FieldView::mouseDown (const juce::MouseEvent& e)
+{
+    const auto hit = hitAt (e.position);
+
+    if (e.mods.isPopupMenu())
+    {
+        switch (hit.kind)
+        {
+            case Hit::Kind::player: showPlayerMenu (hit.id); break;
+            case Hit::Kind::clock:  showClockMenu (hit.id); break;
+            case Hit::Kind::none:   showEmptyMenu (toField (e.position)); break;
+        }
+        return;
+    }
+
+    dragging = hit;
+}
+
+void FieldView::mouseDrag (const juce::MouseEvent& e)
+{
+    const auto pos = toField (e.position);
+
+    if (dragging.kind == Hit::Kind::player)
+        field.movePlayer (dragging.id, pos.x, pos.y);
+    else if (dragging.kind == Hit::Kind::clock)
+        field.moveClock (dragging.id, pos.x, pos.y);
+    else
+        return;
+
+    repaint();
+}
+
+void FieldView::mouseUp (const juce::MouseEvent& e)
+{
+    // Dragging a player off the field removes it.
+    if (dragging.kind == Hit::Kind::player && ! getLocalBounds().toFloat().contains (e.position))
+        field.removePlayer (dragging.id);
+
+    dragging = {};
+    repaint();
+}
+
+void FieldView::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (hitAt (e.position).kind == Hit::Kind::none)
+    {
+        const auto pos = toField (e.position);
+        field.addClock (pos.x, pos.y, 8);
+        repaint();
+    }
+}
+
+void FieldView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    const auto hit = hitAt (e.position);
+
+    if (hit.kind == Hit::Kind::clock)
+        if (const auto* k = field.findClock (hit.id))
+        {
+            field.setClockRadius (hit.id, k->radius + static_cast<double> (wheel.deltaY) * 0.08);
+            repaint();
+        }
+}
+
+void FieldView::showEmptyMenu (juce::Point<double> at)
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Add clock");
+    for (int d : divisions)
+        menu.addItem (addClockBase + d, divisionLabel (d));
+
+    juce::Component::SafePointer<FieldView> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options(), [safe, at] (int result)
+    {
+        if (safe == nullptr || result < addClockBase || result > addClockBase + 32)
+            return;
+
+        safe->field.addClock (at.x, at.y, result - addClockBase);
+        safe->repaint();
+    });
+}
+
+void FieldView::showClockMenu (int id)
+{
+    const auto* k = field.findClock (id);
+    if (k == nullptr)
+        return;
+
+    juce::PopupMenu division;
+    for (int d : divisions)
+        division.addItem (clockDivisionBase + d, divisionLabel (d), true, k->division == d);
+
+    juce::PopupMenu euclid;
+    euclid.addItem (euclidOff, "Every step", true, k->steps <= 1);
+    euclid.addItem (euclid38, "E(3,8)", true, k->steps == 8 && k->hits == 3);
+    euclid.addItem (euclid516, "E(5,16)", true, k->steps == 16 && k->hits == 5);
+    euclid.addItem (euclid716, "E(7,16)", true, k->steps == 16 && k->hits == 7);
+    euclid.addItem (euclid1116, "E(11,16)", true, k->steps == 16 && k->hits == 11);
+
+    juce::PopupMenu probability;
+    for (int pct : { 100, 75, 50, 25 })
+        probability.addItem (probabilityBase + pct, juce::String (pct) + " %", true,
+                             juce::roundToInt (k->probability * 100.0) == pct);
+
+    juce::PopupMenu menu;
+    menu.addSubMenu ("Division", division);
+    menu.addSubMenu ("Pattern", euclid);
+    menu.addSubMenu ("Probability", probability);
+    menu.addSeparator();
+    menu.addItem (removeItem, "Remove clock");
+
+    juce::Component::SafePointer<FieldView> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options(), [safe, id] (int r)
+    {
+        if (safe == nullptr || r == 0)
+            return;
+
+        auto& f = safe->field;
+
+        if (r == removeItem)                                    f.removeClock (id);
+        else if (r >= clockDivisionBase && r <= clockDivisionBase + 32) f.setClockDivision (id, r - clockDivisionBase);
+        else if (r == euclidOff)                                f.setClockEuclid (id, 1, 1, 0);
+        else if (r == euclid38)                                 f.setClockEuclid (id, 8, 3, 0);
+        else if (r == euclid516)                                f.setClockEuclid (id, 16, 5, 0);
+        else if (r == euclid716)                                f.setClockEuclid (id, 16, 7, 0);
+        else if (r == euclid1116)                               f.setClockEuclid (id, 16, 11, 0);
+        else if (r >= probabilityBase && r <= probabilityBase + 100) f.setClockProbability (id, (r - probabilityBase) / 100.0);
+
+        safe->repaint();
+    });
+}
+
+void FieldView::showPlayerMenu (int id)
+{
+    const auto* p = field.findPlayer (id);
+    if (p == nullptr)
+        return;
+
+    juce::PopupMenu speed;
+    speed.addItem (speedQuarter, "1/4x", true, std::abs (p->speed - 0.25) < 1.0e-6);
+    speed.addItem (speedHalf, "1/2x", true, std::abs (p->speed - 0.5) < 1.0e-6);
+    speed.addItem (speedOne, "1x", true, std::abs (p->speed - 1.0) < 1.0e-6);
+    speed.addItem (speedTwo, "2x", true, std::abs (p->speed - 2.0) < 1.0e-6);
+
+    juce::PopupMenu change;
+    change.addItem (changeNever, "Never");
+    change.addItem (changeRare, "Rarely");
+    change.addItem (changeSometimes, "Sometimes");
+    change.addItem (changeOften, "Often");
+
+    juce::PopupMenu menu;
+    menu.addSubMenu ("Speed", speed);
+    menu.addSubMenu ("Swap sample", change);
+    menu.addSeparator();
+    menu.addItem (removeItem, "Remove player");
+
+    juce::Component::SafePointer<FieldView> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options(), [safe, id] (int r)
+    {
+        if (safe == nullptr || r == 0)
+            return;
+
+        auto& f = safe->field;
+        using FM = f13ld::FieldModel;
+
+        switch (r)
+        {
+            case removeItem:      f.removePlayer (id); break;
+            case speedQuarter:    f.setPlayerSpeed (id, 0.25); break;
+            case speedHalf:       f.setPlayerSpeed (id, 0.5); break;
+            case speedOne:        f.setPlayerSpeed (id, 1.0); break;
+            case speedTwo:        f.setPlayerSpeed (id, 2.0); break;
+            case changeNever:     f.setPlayerChangeProbability (id, 0.0); break;
+            case changeRare:      f.setPlayerChangeProbability (id, FM::changeProbabilityFromSlider (0.3)); break;
+            case changeSometimes: f.setPlayerChangeProbability (id, FM::changeProbabilityFromSlider (0.6)); break;
+            case changeOften:     f.setPlayerChangeProbability (id, FM::changeProbabilityFromSlider (0.9)); break;
+            default: break;
+        }
+
+        safe->repaint();
+    });
+}

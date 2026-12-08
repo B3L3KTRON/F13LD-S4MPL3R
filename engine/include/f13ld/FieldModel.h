@@ -1,0 +1,116 @@
+#pragma once
+
+#include "Engine.h"
+
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+namespace f13ld
+{
+
+/** The field as the user sees it. Lives on the message thread.
+
+    Positions are normalised: x and y run from 0 to 1. The model decides
+    which clock drives which player (the nearest clock whose radius reaches
+    the player) and each player's pan (from x), then sends only the changes
+    to the engine. */
+class FieldModel
+{
+public:
+    struct PlayerObject
+    {
+        int id = -1;          // stable ID, also the engine slot
+        double x = 0.5, y = 0.5;
+        int sampleSlot = -1;
+        double gain = 0.8;
+        double speed = 1.0;
+        double changeProbability = 0.0;
+
+        // Last state sent to the engine
+        int sentClock = -2;
+        double sentPan = 2.0;
+    };
+
+    struct ClockObject
+    {
+        int id = -1;          // stable ID, also the engine slot
+        double x = 0.5, y = 0.5;
+        int division = 8;
+        double radius = 0.18;
+        int steps = 1, hits = 1, rotation = 0; // Euclidean pattern; 1/1 = every step
+        double probability = 1.0;
+    };
+
+    explicit FieldModel (Engine& engine, std::uint64_t sessionSeed = 1);
+
+    std::optional<int> addPlayer (double x, double y, int sampleSlot);
+    std::optional<int> addClock (double x, double y, int division);
+    void removePlayer (int id);
+    void removeClock (int id);
+    void clear();
+
+    void movePlayer (int id, double x, double y);
+    void moveClock (int id, double x, double y);
+    void setClockRadius (int id, double radius);
+    void setClockDivision (int id, int division);
+    void setClockEuclid (int id, int steps, int hits, int rotation);
+    void setClockProbability (int id, double probability);
+
+    /** Publishes a pool slot to the audio thread, in order with every other
+        command (so a player never asks for a slot the engine has not seen). */
+    void setPoolSlot (int slot, const SampleData* sample);
+    void setPlayerSpeed (int id, double speed);
+    void setPlayerChangeProbability (int id, double probability);
+
+    void setPlaying (bool shouldPlay);
+    void setTempo (double bpm);
+    void setMasterGain (double gain);
+    void setLoopMaxSeconds (double seconds);
+
+    /** Recomputes clock assignment and pan, and sends what changed. */
+    void sync();
+
+    /** Posts commands that did not fit into the engine queue earlier.
+        Call regularly, e.g. from a UI timer. */
+    void flush();
+
+    std::size_t pendingCommands() const noexcept { return pending.size(); }
+
+    const std::vector<PlayerObject>& getPlayers() const noexcept { return players; }
+    const std::vector<ClockObject>& getClocks() const noexcept { return clocks; }
+
+    const PlayerObject* findPlayer (int id) const noexcept;
+    const ClockObject* findClock (int id) const noexcept;
+
+    /** Width / height of the field on screen. Distances are measured in
+        units of the field height, so a clock's reach is a true circle. */
+    void setAspectRatio (double widthOverHeight);
+    double getAspectRatio() const noexcept { return aspect; }
+
+    /** Clock that reaches the player, or -1. Nearest wins. */
+    int clockFor (const PlayerObject& p) const noexcept;
+
+    /** Maps a 0..1 slider to a change probability on an exponential curve,
+        so low settings stay genuinely rare. */
+    static double changeProbabilityFromSlider (double slider01) noexcept;
+
+private:
+    PlayerObject* findPlayerMutable (int id) noexcept;
+    ClockObject* findClockMutable (int id) noexcept;
+    int freePlayerSlot() const noexcept;
+    int freeClockSlot() const noexcept;
+    void send (const Command& c);
+
+    Engine& engine;
+    std::uint64_t seed;
+    std::uint64_t objectCounter = 0;
+    double loopMaxSeconds = 1.0;
+    double aspect = 1.0;
+
+    std::vector<PlayerObject> players;
+    std::vector<ClockObject> clocks;
+    std::vector<Command> pending;
+};
+
+} // namespace f13ld

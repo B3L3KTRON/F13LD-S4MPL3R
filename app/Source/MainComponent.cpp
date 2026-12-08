@@ -1,0 +1,339 @@
+#include "MainComponent.h"
+
+#include <cmath>
+
+namespace
+{
+    constexpr int topBarHeight = 56;
+    constexpr int bottomBarHeight = 64;
+    constexpr double maxSampleSeconds = 600.0; // 10 minutes per file
+}
+
+MainComponent::MainComponent()
+{
+    formats.registerBasicFormats();
+
+    addAndMakeVisible (fieldView);
+
+    for (auto* b : { &playButton, &clearButton, &audioButton })
+        addAndMakeVisible (b);
+
+    playButton.setClickingTogglesState (true);
+    playButton.onClick = [this]
+    {
+        playing = playButton.getToggleState();
+        playButton.setButtonText (playing ? "OFF" : "ON");
+        field.setPlaying (playing);
+    };
+
+    clearButton.onClick = [this]
+    {
+        field.clear();
+        fieldView.repaint();
+    };
+
+    audioButton.onClick = [this] { showAudioSettings(); };
+
+    for (const auto& t : allThemes())
+        themeBox.addItem (t.name, themeBox.getNumItems() + 1);
+    themeBox.onChange = [this] { applyTheme (themeBox.getSelectedItemIndex()); };
+    addAndMakeVisible (themeBox);
+
+    setupSlider (tempoSlider, tempoLabel, "Tempo");
+    tempoSlider.setRange (60.0, 180.0, 0.1);
+    tempoSlider.setTextValueSuffix (" BPM");
+    tempoSlider.onValueChange = [this] { field.setTempo (tempoSlider.getValue()); };
+    tempoSlider.setValue (120.0);
+
+    setupSlider (loopSlider, loopLabel, "Loop max");
+    loopSlider.setRange (0.05, 3.0, 0.01);
+    loopSlider.setSkewFactorFromMidPoint (0.5);
+    loopSlider.setTextValueSuffix (" s");
+    loopSlider.onValueChange = [this] { field.setLoopMaxSeconds (loopSlider.getValue()); };
+    loopSlider.setValue (1.0);
+
+    setupSlider (volumeSlider, volumeLabel, "Volume");
+    volumeSlider.setRange (-60.0, 8.0, 0.1);
+    volumeSlider.setTextValueSuffix (" dB");
+    volumeSlider.onValueChange = [this]
+    {
+        field.setMasterGain (juce::Decibels::decibelsToGain (volumeSlider.getValue(), -60.0));
+    };
+    volumeSlider.setValue (-3.0);
+
+    addAndMakeVisible (statusLabel);
+    statusLabel.setJustificationType (juce::Justification::centredRight);
+
+    themeBox.setSelectedItemIndex (themeIndex, juce::sendNotificationSync);
+
+    setSize (1180, 760);
+    setAudioChannels (0, 2);
+    startTimerHz (30);
+}
+
+MainComponent::~MainComponent()
+{
+    stopTimer();
+    shutdownAudio();
+}
+
+void MainComponent::setupSlider (juce::Slider& s, juce::Label& l, const juce::String& name)
+{
+    s.setSliderStyle (juce::Slider::LinearHorizontal);
+    s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 78, 20);
+    addAndMakeVisible (s);
+
+    l.setText (name, juce::dontSendNotification);
+    l.setJustificationType (juce::Justification::centredLeft);
+    addAndMakeVisible (l);
+}
+
+//==============================================================================
+void MainComponent::prepareToPlay (int samplesPerBlockExpected, double sampleRate)
+{
+    // Called with audio stopped: safe to allocate here, never in the callback.
+    const auto size = static_cast<std::size_t> (juce::jmax (samplesPerBlockExpected, 64) * 2);
+    scratchL.assign (size, 0.0f);
+    scratchR.assign (size, 0.0f);
+    engine.prepare (sampleRate, samplesPerBlockExpected);
+}
+
+void MainComponent::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
+{
+    auto* buffer = info.buffer;
+    const int channels = buffer->getNumChannels();
+    const int chunkMax = static_cast<int> (scratchL.size());
+
+    if (chunkMax == 0)
+    {
+        info.clearActiveBufferRegion();
+        return;
+    }
+
+    // Hosts may ask for more than they announced: render in chunks.
+    for (int done = 0; done < info.numSamples;)
+    {
+        const int n = juce::jmin (chunkMax, info.numSamples - done);
+        engine.process (scratchL.data(), scratchR.data(), n);
+
+        for (int ch = 0; ch < channels; ++ch)
+        {
+            const float* src = ch == 0 ? scratchL.data() : (ch == 1 ? scratchR.data() : nullptr);
+
+            if (src != nullptr)
+                buffer->copyFrom (ch, info.startSample + done, src, n);
+            else
+                buffer->clear (ch, info.startSample + done, n);
+        }
+
+        done += n;
+    }
+}
+
+void MainComponent::releaseResources() {}
+
+//==============================================================================
+int MainComponent::loadIntoPool (const juce::File& file)
+{
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+        return -1;
+
+    const auto frames = static_cast<int> (juce::jmin<juce::int64> (reader->lengthInSamples,
+                                                                    static_cast<juce::int64> (reader->sampleRate * maxSampleSeconds)));
+    const int channels = juce::jmin (2, static_cast<int> (reader->numChannels));
+
+    juce::AudioBuffer<float> buffer (channels, frames);
+    reader->read (&buffer, 0, frames, 0, true, channels > 1);
+
+    std::vector<float> left (buffer.getReadPointer (0), buffer.getReadPointer (0) + frames);
+    std::vector<float> right;
+    if (channels > 1)
+        right.assign (buffer.getReadPointer (1), buffer.getReadPointer (1) + frames);
+
+    auto data = f13ld::SampleData::fromChannels (std::move (left), std::move (right), reader->sampleRate,
+                                                 file.getFileNameWithoutExtension().toStdString());
+
+    const int slot = pool.add (data);
+    if (slot >= 0)
+        field.setPoolSlot (slot, pool.get (slot));
+
+    return slot;
+}
+
+bool MainComponent::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (const auto& f : files)
+        if (formats.findFormatForFileExtension (juce::File (f).getFileExtension()) != nullptr)
+            return true;
+
+    return false;
+}
+
+void MainComponent::filesDropped (const juce::StringArray& files, int x, int y)
+{
+    const auto dropPoint = fieldView.getLocalPoint (this, juce::Point<int> (x, y)).toFloat();
+    placeFiles (files, fieldView.toField (dropPoint));
+}
+
+void MainComponent::openFiles (const juce::StringArray& paths)
+{
+    placeFiles (paths, { 0.5, 0.5 });
+}
+
+void MainComponent::placeFiles (const juce::StringArray& files, juce::Point<double> pos)
+{
+    int placed = 0;
+
+    for (const auto& path : files)
+    {
+        const juce::File file (path);
+
+        // A dropped folder brings in every audio file inside it.
+        juce::Array<juce::File> candidates;
+        if (file.isDirectory())
+            candidates = file.findChildFiles (juce::File::findFiles, true, formats.getWildcardForAllFormats());
+        else
+            candidates.add (file);
+
+        for (const auto& f : candidates)
+        {
+            const int slot = loadIntoPool (f);
+            if (slot < 0)
+                continue;
+
+            // Spread several drops in a small spiral around the drop point.
+            const double angle = placed * 2.4;
+            const double r = placed == 0 ? 0.0 : 0.08 + 0.012 * placed;
+            field.addPlayer (pos.x + r * std::cos (angle) / field.getAspectRatio(), pos.y + r * std::sin (angle), slot);
+            ++placed;
+        }
+    }
+
+    fieldView.repaint();
+}
+
+//==============================================================================
+void MainComponent::timerCallback()
+{
+    field.flush();
+    pool.collectGarbage (engine.processedCommands());
+
+    const float peak = engine.masterPeak();
+    const auto db = juce::Decibels::gainToDecibels (peak, -96.0f);
+    const auto dot = juce::String::fromUTF8 ("  \xc2\xb7  ");
+    statusLabel.setText (juce::String (field.getPlayers().size()) + " players" + dot
+                         + juce::String (field.getClocks().size()) + " clocks" + dot
+                         + juce::String (pool.size()) + " samples" + dot + "peak "
+                         + (peak > 0.0f ? juce::String (db, 1) + " dB" : juce::String ("-inf")),
+                         juce::dontSendNotification);
+
+    fieldView.repaint();
+}
+
+void MainComponent::applyTheme (int index)
+{
+    themeIndex = juce::jlimit (0, static_cast<int> (allThemes().size()) - 1, index);
+    const auto& t = allThemes()[static_cast<std::size_t> (themeIndex)];
+    fieldView.setTheme (t);
+
+    auto& lf = getLookAndFeel();
+    lf.setColour (juce::ResizableWindow::backgroundColourId, t.background);
+    lf.setColour (juce::TextButton::buttonColourId, t.background);
+    lf.setColour (juce::TextButton::buttonOnColourId, t.accent);
+    lf.setColour (juce::TextButton::textColourOffId, t.ink);
+    lf.setColour (juce::TextButton::textColourOnId, t.background);
+    lf.setColour (juce::ComboBox::backgroundColourId, t.background);
+    lf.setColour (juce::ComboBox::textColourId, t.ink);
+    lf.setColour (juce::ComboBox::outlineColourId, t.quiet);
+    lf.setColour (juce::ComboBox::arrowColourId, t.ink);
+    lf.setColour (juce::Slider::trackColourId, t.accent);
+    lf.setColour (juce::Slider::thumbColourId, t.ink);
+    lf.setColour (juce::Slider::backgroundColourId, t.grid);
+    lf.setColour (juce::Slider::textBoxTextColourId, t.ink);
+    lf.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    lf.setColour (juce::Label::textColourId, t.ink);
+    lf.setColour (juce::PopupMenu::backgroundColourId, t.background);
+    lf.setColour (juce::PopupMenu::textColourId, t.ink);
+    lf.setColour (juce::PopupMenu::highlightedBackgroundColourId, t.accent);
+    lf.setColour (juce::PopupMenu::highlightedTextColourId, t.background);
+
+    sendLookAndFeelChange();
+    repaint();
+}
+
+void MainComponent::showAudioSettings()
+{
+    auto* selector = new juce::AudioDeviceSelectorComponent (deviceManager, 0, 2, 2, 2, false, false, true, false);
+    selector->setSize (520, 360);
+
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned (selector);
+    options.dialogTitle = "Audio output";
+    options.dialogBackgroundColour = allThemes()[static_cast<std::size_t> (themeIndex)].background;
+    options.useNativeTitleBar = true;
+    options.resizable = false;
+    options.launchAsync();
+}
+
+//==============================================================================
+void MainComponent::paint (juce::Graphics& g)
+{
+    const auto& t = allThemes()[static_cast<std::size_t> (themeIndex)];
+    g.fillAll (t.background);
+
+    // Logo: a seal mark beside the wordmark and its katakana reading.
+    auto top = getLocalBounds().removeFromTop (topBarHeight).reduced (16, 10).toFloat();
+    const auto seal = top.removeFromLeft (top.getHeight());
+    g.setColour (t.accent);
+    g.fillRect (seal);
+    g.setColour (t.background);
+    g.setFont (juce::FontOptions (seal.getHeight() * 0.62f, juce::Font::bold));
+    g.drawText ("F", seal, juce::Justification::centred);
+
+    top.removeFromLeft (12.0f);
+    g.setColour (t.ink);
+    g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+    g.drawText ("F13LD S4MPL3R", top.removeFromTop (22.0f), juce::Justification::topLeft);
+    g.setColour (t.quiet);
+    g.setFont (juce::FontOptions (12.0f));
+    g.drawText (juce::CharPointer_UTF8 ("\xe3\x83\x95\xe3\x82\xa3\xe3\x83\xbc\xe3\x83\xab\xe3\x83\x89\xe3\x83\xbb\xe3\x82\xb5\xe3\x83\xb3\xe3\x83\x97\xe3\x83\xa9\xe3\x83\xbc"),
+                top, juce::Justification::topLeft);
+
+    g.setColour (t.grid);
+    g.drawHorizontalLine (topBarHeight - 1, 0.0f, static_cast<float> (getWidth()));
+    g.drawHorizontalLine (getHeight() - bottomBarHeight, 0.0f, static_cast<float> (getWidth()));
+}
+
+void MainComponent::resized()
+{
+    auto area = getLocalBounds();
+
+    auto top = area.removeFromTop (topBarHeight).reduced (16, 12);
+    top.removeFromLeft (260); // logo
+    playButton.setBounds (top.removeFromLeft (64));
+    top.removeFromLeft (8);
+    clearButton.setBounds (top.removeFromLeft (64));
+    top.removeFromLeft (8);
+    audioButton.setBounds (top.removeFromLeft (72));
+    themeBox.setBounds (top.removeFromRight (180));
+    top.removeFromRight (12);
+    statusLabel.setBounds (top);
+
+    auto bottom = area.removeFromBottom (bottomBarHeight).reduced (16, 14);
+    const int column = bottom.getWidth() / 3;
+
+    auto placeSlider = [&bottom, column] (juce::Label& l, juce::Slider& s)
+    {
+        auto cell = bottom.removeFromLeft (column).reduced (6, 0);
+        l.setBounds (cell.removeFromLeft (70));
+        s.setBounds (cell);
+    };
+
+    placeSlider (tempoLabel, tempoSlider);
+    placeSlider (loopLabel, loopSlider);
+    placeSlider (volumeLabel, volumeSlider);
+
+    fieldView.setBounds (area);
+}
