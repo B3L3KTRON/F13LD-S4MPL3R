@@ -2,7 +2,6 @@ name: Build
 
 on:
   push:
-    branches: [ main ]
   pull_request:
   workflow_dispatch:
 
@@ -30,7 +29,9 @@ jobs:
 
   macos:
     name: macOS app (universal)
-    runs-on: macos-15
+    # Intel runner: the arm64 macOS pool often has no capacity. Xcode still
+    # builds a universal binary (arm64 + x86_64) here.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -38,7 +39,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/_deps
-          key: juce-8.0.4-${{ runner.os }}
+          key: juce-8.0.4-${{ runner.os }}-${{ runner.arch }}
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
