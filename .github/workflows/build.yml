@@ -59,10 +59,12 @@ jobs:
           BIN="$APP/Contents/MacOS/F13LD S4MPL3R"
           lipo -info "$BIN"
           /usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$APP/Contents/Info.plist"
-          for ARCH in arm64 x86_64; do
+          # Apple Silicon binaries always need macOS 11; Intel ones go down to 10.13.
+          for PAIR in arm64:11.0 x86_64:10.13; do
+            ARCH=${PAIR%%:*}; WANT=${PAIR##*:}
             MINOS=$(otool -arch $ARCH -l "$BIN" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit} /LC_VERSION_MIN_MACOSX/{g=1} g&&/version/{print $2; exit}')
             echo "$ARCH needs macOS $MINOS"
-            [ "$MINOS" = "10.13" ] || { echo "Wrong minimum macOS version for $ARCH: $MINOS"; exit 1; }
+            [ "$MINOS" = "$WANT" ] || { echo "Wrong minimum macOS version for $ARCH: $MINOS (want $WANT)"; exit 1; }
           done
 
       - name: Package
