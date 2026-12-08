@@ -1,0 +1,66 @@
+name: Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    name: Engine tests (Linux, sanitizers)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DF13LD_BUILD_APP=OFF
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  macos:
+    name: macOS app (universal)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JUCE
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-8.0.4-${{ runner.os }}
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build app and tests
+        run: cmake --build build --config Release -j
+
+      - name: Test engine
+        run: ctest --test-dir build --output-on-failure -C Release
+
+      - name: Render demo file
+        run: ./build/f13ld_render demo.wav 20
+
+      - name: Package
+        run: |
+          APP=$(find build -name "F13LD S4MPL3R.app" -type d | head -1)
+          echo "App: $APP"
+          ditto -c -k --keepParent "$APP" F13LD-S4MPL3R-macOS.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: F13LD-S4MPL3R-macOS
+          path: |
+            F13LD-S4MPL3R-macOS.zip
+            demo.wav
