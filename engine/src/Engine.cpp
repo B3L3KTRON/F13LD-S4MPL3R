@@ -11,7 +11,10 @@ Engine::Engine()
 {
     for (auto& p : playerPeaks)
         p.store (0.0f, std::memory_order_relaxed);
+    for (auto& m : fxMeters)
+        m.store (0.0f, std::memory_order_relaxed);
 
+    playerBuffers.assign (static_cast<std::size_t> (maxPlayers) * 2 * blockSize, 0.0f);
     prepare (48000.0, 512);
 }
 
@@ -22,6 +25,16 @@ void Engine::prepare (double newSampleRate, int /*maxBlockSize*/)
 
     for (auto& p : players)
         p.prepare (sampleRate);
+
+    delay.prepare (sampleRate, 4.0);
+    reverb.prepare (sampleRate);
+}
+
+float Engine::playerFx (int index, FxType type) const noexcept
+{
+    if (index < 0 || index >= maxPlayers)
+        return 0.0f;
+    return fxMeters[static_cast<std::size_t> (index * fxCount + static_cast<int> (type))].load (std::memory_order_relaxed);
 }
 
 bool Engine::post (const Command& command) noexcept
@@ -68,7 +81,23 @@ void Engine::applyCommand (const Command& c) noexcept
             }
             break;
 
-        case CommandType::playerActivate:   if (playerOk) player.activate (c.seed); break;
+        case CommandType::playerActivate:
+            if (playerOk)
+            {
+                player.activate (c.seed);
+                fx[static_cast<std::size_t> (c.index)].reset();
+            }
+            break;
+
+        case CommandType::playerSetFx:
+            if (playerOk && c.a >= 0 && c.a < fxCount)
+            {
+                const auto type = static_cast<FxType> (c.a);
+                fx[static_cast<std::size_t> (c.index)].setTarget (type, c.value);
+                if (type == FxType::reverse)
+                    player.setReverse (c.value > 0.5);
+            }
+            break;
         case CommandType::playerDeactivate: if (playerOk) player.deactivate(); break;
 
         case CommandType::playerSetSample:
@@ -108,16 +137,94 @@ void Engine::applyCommand (const Command& c) noexcept
         case CommandType::clockSetDivision:    if (clockOk) clock.setDivision (c.a); break;
         case CommandType::clockSetEuclid:      if (clockOk) clock.setEuclid (c.a, c.b, c.c); break;
         case CommandType::clockSetProbability: if (clockOk) clock.setProbability (c.value); break;
+
+        case CommandType::linkSet:
+            if (c.index >= 0 && c.index < maxLinks && c.a >= 0 && c.a < maxPlayers && c.b >= 0 && c.b < maxPlayers && c.a != c.b)
+                links[static_cast<std::size_t> (c.index)] = { true, c.a, c.b, static_cast<LinkType> (c.c) };
+            break;
+
+        case CommandType::linkClear:
+            if (c.index >= 0 && c.index < maxLinks)
+                links[static_cast<std::size_t> (c.index)] = {};
+            break;
     }
 }
 
-void Engine::renderSegment (float* outL, float* outR, int start, int n) noexcept
+void Engine::applyLinks (double blockSeconds) noexcept
+{
+    phaseError.fill (0.0);
+    const double loopPull = 1.0 - std::exp (-blockSeconds / syncLoopSeconds);
+    const double jumpChance = blockSeconds / jumpMeanSeconds;
+
+    for (const auto& link : links)
+    {
+        if (! link.active)
+            continue;
+
+        auto& pa = players[static_cast<std::size_t> (link.a)];
+        auto& pb = players[static_cast<std::size_t> (link.b)];
+
+        if (! pa.isActive() || ! pb.isActive())
+            continue;
+
+        switch (link.type)
+        {
+            case LinkType::syncPosition:
+            {
+                // Gravitational pull: a slight rate bend, never a jump.
+                const double a = pa.loopPhase(), b = pb.loopPhase();
+                if (a < 0.0 || b < 0.0)
+                    break;
+
+                double err = b - a;
+                if (err > 0.5)  err -= 1.0;
+                if (err < -0.5) err += 1.0;
+
+                phaseError[static_cast<std::size_t> (link.a)] += err;
+                phaseError[static_cast<std::size_t> (link.b)] -= err;
+                break;
+            }
+
+            case LinkType::syncLoop:
+            {
+                const double start = 0.5 * (pa.loopStartNorm() + pb.loopStartNorm());
+                const double length = 0.5 * (pa.loopLengthNorm() + pb.loopLengthNorm());
+                pa.pullLoopToward (start, length, loopPull);
+                pb.pullLoopToward (start, length, loopPull);
+                break;
+            }
+
+            case LinkType::jump:
+            {
+                if (! linkRng.chance (jumpChance))
+                    break;
+
+                const double a = pa.loopPhase(), b = pb.loopPhase();
+                if (a >= 0.0 && b >= 0.0)
+                {
+                    pa.jumpToLoopPhase (b);
+                    pb.jumpToLoopPhase (a);
+                }
+                break;
+            }
+        }
+    }
+
+    for (std::size_t i = 0; i < players.size(); ++i)
+    {
+        const double bend = std::clamp (phaseError[i] * syncPositionGain, -syncPositionMaxBend, syncPositionMaxBend);
+        players[i].setRateBend (1.0 + bend);
+    }
+}
+
+void Engine::renderSegment (int start, int n) noexcept
 {
     if (n <= 0)
         return;
 
-    for (auto& p : players)
-        p.render (outL, outR, start, n);
+    for (std::size_t i = 0; i < players.size(); ++i)
+        if (players[i].isActive())
+            players[i].render (bufferL (i), bufferR (i), start, n);
 }
 
 void Engine::process (float* outL, float* outR, int numSamples) noexcept
@@ -134,8 +241,32 @@ void Engine::process (float* outL, float* outR, int numSamples) noexcept
         ++applied;
     }
 
-    std::memset (outL, 0, sizeof (float) * static_cast<std::size_t> (numSamples));
-    std::memset (outR, 0, sizeof (float) * static_cast<std::size_t> (numSamples));
+    float peak = 0.0f;
+
+    for (int offset = 0; offset < numSamples; offset += blockSize)
+        processBlock (outL + offset, outR + offset, std::min (blockSize, numSamples - offset), peak);
+
+    for (std::size_t i = 0; i < players.size(); ++i)
+    {
+        playerPeaks[i].store (players[i].takePeak(), std::memory_order_relaxed);
+        for (int t = 0; t < fxCount; ++t)
+            fxMeters[i * fxCount + static_cast<std::size_t> (t)].store (static_cast<float> (fx[i].amount (static_cast<FxType> (t))),
+                                                                        std::memory_order_relaxed);
+    }
+
+    masterPeakValue.store (peak, std::memory_order_relaxed);
+    beatPos.store (beat, std::memory_order_relaxed);
+    playingFlag.store (playing, std::memory_order_relaxed);
+
+    // Published last: after this, the message thread may free samples that
+    // were removed before these commands.
+    processed.fetch_add (applied, std::memory_order_release);
+}
+
+void Engine::processBlock (float* outL, float* outR, int numSamples, float& peak) noexcept
+{
+    std::fill_n (outL, numSamples, 0.0f);
+    std::fill_n (outR, numSamples, 0.0f);
 
     // 1. Collect every clock tick in this block, with its exact sample offset.
     const double samplesPerBeat = sampleRate * 60.0 / bpm;
@@ -162,14 +293,24 @@ void Engine::process (float* outL, float* outR, int numSamples) noexcept
         events[static_cast<std::size_t> (j + 1)] = ev;
     }
 
-    // 2. Render in segments split at each tick, so triggers are sample-accurate.
+    applyLinks (static_cast<double> (numSamples) / sampleRate);
+
+    // 2. Each active player renders into its own buffer, split at each tick
+    //    so triggers are sample-accurate.
+    for (std::size_t i = 0; i < players.size(); ++i)
+        if (players[i].isActive())
+        {
+            std::fill_n (bufferL (i), numSamples, 0.0f);
+            std::fill_n (bufferR (i), numSamples, 0.0f);
+        }
+
     const PoolView pool { poolSlots.data(), poolCount };
     int pos = 0;
 
     for (int e = 0; e < eventCount; ++e)
     {
         const auto& ev = events[static_cast<std::size_t> (e)];
-        renderSegment (outL, outR, pos, ev.offset - pos);
+        renderSegment (pos, ev.offset - pos);
         pos = ev.offset;
 
         for (auto& p : players)
@@ -177,11 +318,35 @@ void Engine::process (float* outL, float* outR, int numSamples) noexcept
                 p.trigger (pool);
     }
 
-    renderSegment (outL, outR, pos, numSamples - pos);
+    renderSegment (pos, numSamples - pos);
 
-    // 3. Master gain and soft limiter (ceiling -1 dBFS, no hard clipping).
-    float peak = 0.0f;
+    // 3. Per-player inserts (filters, crush), sends, and the dry mix.
+    sendDelayL.fill (0.0f); sendDelayR.fill (0.0f);
+    sendReverbL.fill (0.0f); sendReverbR.fill (0.0f);
 
+    for (std::size_t i = 0; i < players.size(); ++i)
+    {
+        if (! players[i].isActive())
+            continue;
+
+        float* l = bufferL (i);
+        float* r = bufferR (i);
+        fx[i].process (l, r, numSamples, sampleRate,
+                       sendDelayL.data(), sendDelayR.data(), sendReverbL.data(), sendReverbR.data());
+
+        for (int k = 0; k < numSamples; ++k)
+        {
+            outL[k] += l[k];
+            outR[k] += r[k];
+        }
+    }
+
+    // 4. Shared buses: always run, so tails ring out after players leave a zone.
+    delay.process (sendDelayL.data(), sendDelayR.data(), outL, outR, numSamples,
+                   delayBeats * samplesPerBeat, delayFeedback, delayWet);
+    reverb.process (sendReverbL.data(), sendReverbR.data(), outL, outR, numSamples, reverbWet);
+
+    // 5. Master gain and soft limiter (ceiling -1 dBFS, no hard clipping).
     for (int k = 0; k < numSamples; ++k)
     {
         masterGainSmoothed = masterGain + (masterGainSmoothed - masterGain) * smoothCoeff;
@@ -192,20 +357,8 @@ void Engine::process (float* outL, float* outR, int numSamples) noexcept
         peak = std::max (peak, std::max (std::abs (outL[k]), std::abs (outR[k])));
     }
 
-    // 4. Advance time and publish meters.
     if (playing)
         beat += beatSpan;
-
-    for (std::size_t i = 0; i < players.size(); ++i)
-        playerPeaks[i].store (players[i].takePeak(), std::memory_order_relaxed);
-
-    masterPeakValue.store (peak, std::memory_order_relaxed);
-    beatPos.store (beat, std::memory_order_relaxed);
-    playingFlag.store (playing, std::memory_order_relaxed);
-
-    // Published last: after this, the message thread may free samples that
-    // were removed before these commands.
-    processed.fetch_add (applied, std::memory_order_release);
 }
 
 } // namespace f13ld

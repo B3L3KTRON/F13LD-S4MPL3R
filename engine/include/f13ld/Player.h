@@ -42,11 +42,31 @@ public:
     int getSampleSlot() const noexcept { return sampleSlot; }
     const SampleData* getSample() const noexcept { return sample; }
 
+    /** Plays the loop backwards (a reverse zone). Turns around crossfaded. */
+    void setReverse (bool shouldReverse) noexcept;
+    bool isReverse() const noexcept { return reverse; }
+
+    /** True when the voice produces no sound and needs no processing. */
+    bool isIdle() const noexcept;
+
     /** Called by the engine at the exact sample of a clock tick. */
     void trigger (const PoolView& pool) noexcept;
 
     /** Adds this voice to the output from `start` for `n` samples. */
     void render (float* outL, float* outR, int start, int n) noexcept;
+
+    // Links ---------------------------------------------------------------
+    /** Read position inside the loop window, 0..1, or -1 when silent. */
+    double loopPhase() const noexcept;
+    /** Loop window relative to the sample length, 0..1. */
+    double loopStartNorm() const noexcept;
+    double loopLengthNorm() const noexcept;
+    /** Playback rate multiplier for this block (SYNC POS pull). */
+    void setRateBend (double bend) noexcept { rateBend = bend; }
+    /** Moves the loop window toward a target, by amount 0..1 (SYNC LOOP). */
+    void pullLoopToward (double startNorm, double lengthNorm, double amount) noexcept;
+    /** Crossfades the read head to a phase inside the loop (JUMP). */
+    void jumpToLoopPhase (double phase) noexcept;
 
     /** Stops any read head that still points at `s`. The engine calls this
         when a sample leaves the pool, before its memory can be freed. */
@@ -73,12 +93,14 @@ private:
     void fitLoopWindow (bool randomise) noexcept;
     void driftLoopWindow() noexcept;
     void updateRate() noexcept;
+    double loopEntry() const noexcept;
     static double fadeInGain (double fade) noexcept;
     bool anyTailRunning() const noexcept;
     static float readAt (const SampleData& s, bool rightChannel, double pos) noexcept;
 
     bool active = false;
     bool deactivating = false;
+    bool reverse = false;
     double sampleRate = 48000.0;
 
     const SampleData* sample = nullptr;
@@ -92,6 +114,7 @@ private:
     double changeProbability = 0.0;
     double speed = 1.0;
     double rate = 1.0;       // speed * source rate / engine rate
+    double rateBend = 1.0;   // set per block by links
 
     static constexpr int numTails = 3;
 

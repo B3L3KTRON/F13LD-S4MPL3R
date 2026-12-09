@@ -1,10 +1,13 @@
 #pragma once
 
 #include "FieldView.h"
+#include "SampleShelf.h"
+#include "TapeDeck.h"
 #include "Theme.h"
 
 #include <f13ld/Engine.h>
 #include <f13ld/FieldModel.h>
+#include <f13ld/Recorder.h>
 #include <f13ld/SampleData.h>
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -13,6 +16,7 @@
 
 class MainComponent : public juce::AudioAppComponent,
                       public juce::FileDragAndDropTarget,
+                      public juce::DragAndDropContainer,
                       private juce::Timer
 {
 public:
@@ -44,6 +48,11 @@ private:
     int loadIntoPool (const juce::File& file);
 
     void applyTheme (int index);
+    void randomiseField();
+    void removeSample (int slot);
+    /** Loads files and folders into the pool. Returns the new slots. */
+    std::vector<int> loadFiles (const juce::StringArray& paths);
+    void showMessage (const juce::String& text);
     void showAudioSettings();
     void setupSlider (juce::Slider& s, juce::Label& l, const juce::String& name);
 
@@ -51,16 +60,25 @@ private:
     f13ld::SamplePool pool;
     f13ld::FieldModel field { engine, static_cast<std::uint64_t> (juce::Time::currentTimeMillis()) };
 
+    f13ld::Recorder recorder { 180.0, 8.0 }; // 3 min retro buffer, 8 s disk FIFO
+
     juce::AudioFormatManager formats;
 
     std::vector<float> scratchL, scratchR;
 
     FieldView fieldView { field, engine, pool };
+    SampleShelf shelf { pool };
 
-    juce::TextButton playButton { "ON" }, clearButton { "CLR" }, audioButton { "AUDIO" };
+    TapeDeck tapeDeck { recorder };
+    juce::TooltipWindow tooltips { this, 600 };
+
+    juce::TextButton playButton { "ON" }, clearButton { "CLR" }, randomButton { "RND" }, audioButton { "AUDIO" };
     juce::ComboBox themeBox;
     juce::Slider tempoSlider, loopSlider, volumeSlider;
     juce::Label tempoLabel, loopLabel, volumeLabel, statusLabel;
+
+    juce::String message;
+    juce::int64 messageUntil = 0;
 
     int themeIndex = 1;
     bool playing = false;

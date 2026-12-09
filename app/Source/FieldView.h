@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Sigil.h"
 #include "Theme.h"
 
 #include <f13ld/Engine.h>
@@ -12,11 +13,13 @@
 /** The field: players and clocks placed by hand. Position is meaning.
 
     Mouse:
-    - drag a player or clock to move it
+    - drag a player, clock or zone to move it
+    - drag the edge of a circle to change its reach (or scroll over it)
     - double-click empty space to add a 1/8 clock
-    - scroll on a clock to change its reach
-    - right-click for menus (add clock, division, Euclid, speed, remove) */
-class FieldView : public juce::Component
+    - right-click for menus (add clock or zone, division, Euclid, speed, remove)
+    - drop a sample from the shelf to create a player */
+class FieldView : public juce::Component,
+                  public juce::DragAndDropTarget
 {
 public:
     FieldView (f13ld::FieldModel& field, f13ld::Engine& engine, f13ld::SamplePool& pool);
@@ -33,11 +36,16 @@ public:
     void mouseUp (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    void mouseMove (const juce::MouseEvent& e) override;
+
+    // Samples dragged in from the shelf (description "pool:<slot>")
+    bool isInterestedInDragSource (const SourceDetails& details) override;
+    void itemDropped (const SourceDetails& details) override;
 
 private:
     struct Hit
     {
-        enum class Kind { none, player, clock };
+        enum class Kind { none, player, clock, zone, clockRing, zoneRing };
         Kind kind = Kind::none;
         int id = -1;
     };
@@ -49,11 +57,15 @@ private:
     void showEmptyMenu (juce::Point<double> at);
     void showPlayerMenu (int id);
     void showClockMenu (int id);
+    void showZoneMenu (int id);
+    void drawZone (juce::Graphics& g, const f13ld::FieldModel::ZoneObject& z);
+    float reachPixels (double radius) const;
 
-    /** A glyph drawn from the sample's own audio: its loudness over time
-        wrapped around a circle. Unit size, centred on 0,0. */
     const juce::Path& sigilFor (const f13ld::SampleData* sample);
 
+    void paintBackground (juce::Graphics& g);
+    void drawLink (juce::Graphics& g, const f13ld::FieldModel::Link& link);
+    void drawLegend (juce::Graphics& g);
     void drawClock (juce::Graphics& g, const f13ld::FieldModel::ClockObject& k);
     void drawPlayer (juce::Graphics& g, const f13ld::FieldModel::PlayerObject& p);
 
@@ -69,6 +81,8 @@ private:
 
     static constexpr float playerSize = 46.0f;
     static constexpr float clockSize = 22.0f;
+    static constexpr float zoneMarkerSize = 14.0f;
+    static constexpr float ringGrab = 7.0f; // how close to a ring edge counts as grabbing it
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FieldView)
 };

@@ -2,7 +2,6 @@ name: Build
 
 on:
   push:
-    branches: [ main ]
   pull_request:
   workflow_dispatch:
 
@@ -30,7 +29,9 @@ jobs:
 
   macos:
     name: macOS app (universal)
-    runs-on: macos-15
+    # Intel runner: the arm64 macOS pool often has no capacity. Xcode still
+    # builds a universal binary (arm64 + x86_64) here.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -38,7 +39,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/_deps
-          key: juce-8.0.4-${{ runner.os }}
+          key: juce-8.0.4-${{ runner.os }}-${{ runner.arch }}-macos10.13
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -51,6 +52,20 @@ jobs:
 
       - name: Render demo file
         run: ./build/f13ld_render demo.wav 20
+
+      - name: Check minimum macOS version and architectures
+        run: |
+          APP=$(find build -name "F13LD S4MPL3R.app" -type d | head -1)
+          BIN="$APP/Contents/MacOS/F13LD S4MPL3R"
+          lipo -info "$BIN"
+          /usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$APP/Contents/Info.plist" 2>/dev/null || echo "Info.plist: no LSMinimumSystemVersion (macOS uses the binary minimum)"
+          # Apple Silicon binaries always need macOS 11; Intel ones go down to 10.13.
+          for PAIR in arm64:11.0 x86_64:10.13; do
+            ARCH=${PAIR%%:*}; WANT=${PAIR##*:}
+            MINOS=$(otool -arch $ARCH -l "$BIN" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit} /LC_VERSION_MIN_MACOSX/{g=1} g&&/version/{print $2; exit}')
+            echo "$ARCH needs macOS $MINOS"
+            [ "$MINOS" = "$WANT" ] || { echo "Wrong minimum macOS version for $ARCH: $MINOS (want $WANT)"; exit 1; }
+          done
 
       - name: Package
         run: |

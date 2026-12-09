@@ -1,15 +1,17 @@
 cmake_minimum_required (VERSION 3.22)
 
+# Must be set BEFORE project(), or CMake builds for the SDK's own macOS
+# version and the app refuses to start on older systems.
+if (APPLE)
+    set (CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
+    set (CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal binary")
+endif()
+
 project (F13LD_S4MPL3R VERSION 0.1.0 LANGUAGES C CXX)
 
 set (CMAKE_CXX_STANDARD 20)
 set (CMAKE_CXX_STANDARD_REQUIRED ON)
 set (CMAKE_CXX_EXTENSIONS OFF)
-
-if (APPLE)
-    set (CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS version")
-    set (CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal binary")
-endif()
 
 option (F13LD_BUILD_APP   "Build the JUCE application" ON)
 option (F13LD_BUILD_TESTS "Build the engine tests and tools" ON)
@@ -17,12 +19,18 @@ option (F13LD_BUILD_TESTS "Build the engine tests and tools" ON)
 # --- Engine: plain C++20, no JUCE, testable anywhere ---------------------------
 add_library (f13ld_engine STATIC
     engine/src/Clock.cpp
+    engine/src/Effects.cpp
     engine/src/Engine.cpp
     engine/src/FieldModel.cpp
     engine/src/Player.cpp
-    engine/src/SampleData.cpp)
+    engine/src/Recorder.cpp
+    engine/src/SampleData.cpp
+    engine/src/WavWriter.cpp)
 
 target_include_directories (f13ld_engine PUBLIC engine/include)
+
+find_package (Threads REQUIRED)
+target_link_libraries (f13ld_engine PUBLIC Threads::Threads)
 
 if (MSVC)
     target_compile_options (f13ld_engine PRIVATE /W4)

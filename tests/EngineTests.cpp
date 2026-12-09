@@ -4,9 +4,12 @@
 #include "f13ld/Engine.h"
 #include "f13ld/Euclid.h"
 #include "f13ld/FieldModel.h"
+#include "f13ld/Recorder.h"
 #include "f13ld/SpscQueue.h"
 
 #include <cmath>
+#include <cstring>
+#include <fstream>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -297,6 +300,281 @@ int main()
         CHECK (FieldModel::changeProbabilityFromSlider (0.0) == 0.0);
         CHECK (std::abs (FieldModel::changeProbabilityFromSlider (1.0) - 1.0) < 1.0e-12);
         CHECK (FieldModel::changeProbabilityFromSlider (0.5) < 0.05);
+    });
+
+
+    run ("link geometry: vertical, horizontal, diagonal, none", []
+    {
+        Engine engine;
+        FieldModel field (engine);
+        CHECK (field.linkBetween (0.5, 0.3, 0.5, 0.5) == LinkType::syncPosition);
+        CHECK (field.linkBetween (0.3, 0.5, 0.5, 0.5) == LinkType::syncLoop);
+        CHECK (field.linkBetween (0.4, 0.4, 0.5, 0.5) == LinkType::jump);
+        CHECK (! field.linkBetween (0.4, 0.45, 0.5, 0.5).has_value());  // ~27 deg: no link
+        CHECK (! field.linkBetween (0.1, 0.5, 0.9, 0.5).has_value());   // too far apart
+    });
+
+    run ("links follow the players and reach the engine", []
+    {
+        Rig rig;
+        const int a = *rig.field.addPlayer (0.5, 0.3, -1);
+        const int b = *rig.field.addPlayer (0.5, 0.5, -1);
+        CHECK (rig.field.getLinks().size() == 1);
+        CHECK (rig.field.getLinks()[0].type == LinkType::syncPosition);
+
+        rig.field.movePlayer (b, 0.7, 0.3); // now side by side with a
+        CHECK (rig.field.getLinks().size() == 1);
+        CHECK (rig.field.getLinks()[0].type == LinkType::syncLoop);
+
+        rig.field.removePlayer (a);
+        CHECK (rig.field.getLinks().empty());
+        render (rig.engine, 0.05); // engine applies set/clear without trouble
+    });
+
+    run ("sync position pulls two read heads together, without clicks", []
+    {
+        // Two players on two clocks, so retriggers do not align them by themselves.
+        Rig rig;
+        const int slot = rig.addSample (makeSine (110.0, 4.0));
+        rig.field.setLoopMaxSeconds (1.0);
+        rig.field.setPlaying (true);
+        rig.field.addClock (0.5, 0.4, 2);
+        rig.field.addPlayer (0.5, 0.3, slot);
+        rig.field.addPlayer (0.5, 0.5, slot);
+        CHECK (rig.field.getLinks().size() == 1);
+
+        auto out = render (rig.engine, 6.0);
+        CHECK (allFinite (out.l));
+        float maxStep = 0.0f;
+        for (std::size_t i = 1; i < out.l.size(); ++i)
+            maxStep = std::max (maxStep, std::abs (out.l[i] - out.l[i - 1]));
+        CHECK (maxStep < 0.05f);
+    });
+
+    run ("jump links stay click-free", []
+    {
+        Rig rig;
+        const int slot = rig.addSample (makeSine (110.0, 4.0));
+        rig.field.setPlaying (true);
+        rig.field.addClock (0.45, 0.45, 2);
+        rig.field.addPlayer (0.4, 0.4, slot);
+        rig.field.addPlayer (0.5, 0.5, slot);
+        CHECK (rig.field.getLinks().size() == 1 && rig.field.getLinks()[0].type == LinkType::jump);
+
+        auto out = render (rig.engine, 20.0); // ~5 jumps expected
+        float maxStep = 0.0f;
+        for (std::size_t i = 1; i < out.l.size(); ++i)
+            maxStep = std::max (maxStep, std::abs (out.l[i] - out.l[i - 1]));
+        std::printf ("    max step %.5f\n", maxStep);
+        CHECK (maxStep < 0.05f);
+    });
+
+    run ("RND builds a valid, sounding field and is reproducible", []
+    {
+        auto build = [] (std::uint64_t seed, FieldModel::RandomResult& res, std::vector<double>& xs)
+        {
+            Engine engine;
+            engine.prepare (48000.0, 480);
+            SamplePool pool;
+            FieldModel field (engine, seed);
+            std::vector<int> slots;
+            for (double f : { 110.0, 220.0, 330.0 })
+            {
+                const int slot = pool.add (makeSine (f, 2.0));
+                field.setPoolSlot (slot, pool.get (slot));
+                slots.push_back (slot);
+            }
+            field.setPlaying (true);
+            res = field.randomise (slots);
+            for (const auto& p : field.getPlayers())
+                xs.push_back (p.x);
+            return render (engine, 2.0);
+        };
+
+        FieldModel::RandomResult r1, r2;
+        std::vector<double> x1, x2;
+        auto out = build (7, r1, x1);
+        build (7, r2, x2);
+
+        CHECK (r1.players >= 3 && r1.players <= 9);
+        CHECK (r1.clocks >= 1 && r1.clocks <= 3);
+        CHECK (r1.tempo >= 72.0 && r1.tempo <= 150.0);
+        CHECK (allFinite (out.l));
+        CHECK (x1 == x2); // same seed, same field
+    });
+
+    run ("recorder writes every frame to a valid WAV file", []
+    {
+        Recorder rec (5.0, 4.0); // FIFO holds the whole burst: the test pushes faster than real time
+        rec.prepare (48000.0);
+        const std::string path = "/tmp/f13ld_rec_test.wav";
+        CHECK (rec.startRecording (path));
+
+        std::vector<float> l (480), r (480);
+        std::uint64_t pushed = 0;
+        for (int b = 0; b < 300; ++b) // 3 s in 10 ms blocks
+        {
+            for (int i = 0; i < 480; ++i)
+            {
+                l[static_cast<std::size_t> (i)] = static_cast<float> (pushed + static_cast<std::uint64_t> (i)) * 1.0e-6f;
+                r[static_cast<std::size_t> (i)] = -l[static_cast<std::size_t> (i)];
+            }
+            rec.push (l.data(), r.data(), 480);
+            pushed += 480;
+        }
+        rec.stopRecording();
+        CHECK (rec.droppedFrames() == 0);
+
+        std::ifstream f (path, std::ios::binary);
+        std::vector<char> bytes ((std::istreambuf_iterator<char> (f)), std::istreambuf_iterator<char>());
+        CHECK (bytes.size() == 44 + pushed * 8);
+        std::uint32_t dataSize = 0;
+        std::memcpy (&dataSize, bytes.data() + 40, 4);
+        CHECK (dataSize == pushed * 8);
+        float last = 0.0f;
+        std::memcpy (&last, bytes.data() + bytes.size() - 8, 4);
+        CHECK (std::abs (last - static_cast<float> (pushed - 1) * 1.0e-6f) < 1.0e-9f);
+    });
+
+    run ("retro buffer keeps the last seconds", []
+    {
+        Recorder rec (2.0, 1.0);
+        rec.prepare (1000.0); // small rate keeps the test fast
+        std::vector<float> l (100), r (100);
+        for (int b = 0; b < 50; ++b) // 5 s, more than the 2 s buffer
+        {
+            for (int i = 0; i < 100; ++i)
+                l[static_cast<std::size_t> (i)] = r[static_cast<std::size_t> (i)] = static_cast<float> (b * 100 + i);
+            rec.push (l.data(), r.data(), 100);
+        }
+
+        CHECK (std::abs (rec.retroAvailableSeconds() - 2.0) < 1.0e-9);
+        const std::string path = "/tmp/f13ld_retro_test.wav";
+        CHECK (rec.saveRetro (path, 1.5));
+
+        std::ifstream f (path, std::ios::binary);
+        std::vector<char> bytes ((std::istreambuf_iterator<char> (f)), std::istreambuf_iterator<char>());
+        CHECK (bytes.size() == 44 + 1500 * 8);
+        float first = 0.0f, last = 0.0f;
+        std::memcpy (&first, bytes.data() + 44, 4);
+        std::memcpy (&last, bytes.data() + bytes.size() - 8, 4);
+        CHECK (first == 3500.0f); // frames 3500..4999
+        CHECK (last == 4999.0f);
+    });
+
+
+    run ("zone strength: full in the centre, zero at the edge, reverse is a switch", []
+    {
+        Engine engine;
+        FieldModel field (engine);
+        const int lp = *field.addZone (0.5, 0.5, FxType::lowPass);
+        field.setZoneRadius (lp, 0.2);
+        field.addZone (0.5, 0.5, FxType::reverse);
+
+        FieldModel::PlayerObject p;
+        p.x = 0.5; p.y = 0.5;
+        CHECK (std::abs (field.fxAmountFor (p, FxType::lowPass) - 1.0) < 1.0e-9);
+        p.y = 0.6; // halfway to the edge
+        const double half = field.fxAmountFor (p, FxType::lowPass);
+        CHECK (half > 0.4 && half < 0.9);
+        p.y = 0.71;
+        CHECK (field.fxAmountFor (p, FxType::lowPass) == 0.0);
+        p.y = 0.65;
+        CHECK (field.fxAmountFor (p, FxType::reverse) == 1.0);
+        CHECK (field.fxAmountFor (p, FxType::crush) == 0.0);
+
+        field.setZoneAmount (lp, 0.5);
+        p.y = 0.5;
+        CHECK (std::abs (field.fxAmountFor (p, FxType::lowPass) - 0.5) < 1.0e-9);
+    });
+
+    run ("low-pass zone takes the highs out", []
+    {
+        auto rms = [] (bool withZone)
+        {
+            Rig rig;
+            const int slot = rig.addSample (makeSine (8000.0, 3.0));
+            rig.field.setPlaying (true);
+            rig.field.addPlayer (0.5, 0.5, slot);
+            rig.field.addClock (0.5, 0.5, 4);
+            if (withZone)
+                rig.field.addZone (0.5, 0.5, FxType::lowPass);
+            auto out = render (rig.engine, 1.5);
+            double sum = 0.0;
+            for (std::size_t i = 24000; i < out.l.size(); ++i)
+                sum += static_cast<double> (out.l[i]) * out.l[i];
+            return std::sqrt (sum / static_cast<double> (out.l.size() - 24000));
+        };
+
+        const double dry = rms (false), filtered = rms (true);
+        std::printf ("    8 kHz: dry %.4f, low-passed %.5f\n", dry, filtered);
+        CHECK (dry > 0.05);
+        CHECK (filtered < dry * 0.05); // at least 26 dB down
+    });
+
+    run ("delay and reverb ring out after the players stop", []
+    {
+        for (auto type : { FxType::delay, FxType::reverb })
+        {
+            Rig rig;
+            const int slot = rig.addSample (makeSine (440.0, 2.0));
+            rig.field.setPlaying (true);
+            rig.field.addPlayer (0.5, 0.5, slot);
+            rig.field.addClock (0.5, 0.5, 8);
+            rig.field.addZone (0.5, 0.5, type);
+            auto on = render (rig.engine, 1.0);
+            CHECK (allFinite (on.l) && allFinite (on.r));
+
+            rig.field.setPlaying (false);
+            auto after = render (rig.engine, 0.6);
+            const float tail = peakOf (after.l, 9600) + peakOf (after.r, 9600); // 200..600 ms after stop
+            std::printf ("    %s tail peak %.4f\n", type == FxType::delay ? "delay " : "reverb", tail);
+            CHECK (tail > 0.005f);
+            CHECK (peakOf (on.l) <= Engine::ceiling + 1.0e-6f);
+        }
+    });
+
+    run ("reverse playback sounds and stays click-free", []
+    {
+        Rig rig;
+        const int slot = rig.addSample (makeSine (110.0, 3.0));
+        rig.field.setLoopMaxSeconds (0.08);
+        rig.field.setPlaying (true);
+        rig.field.addPlayer (0.5, 0.5, slot);
+        rig.field.addClock (0.5, 0.5, 16);
+        render (rig.engine, 0.3);
+        rig.field.addZone (0.5, 0.5, FxType::reverse); // turn around while playing
+        auto out = render (rig.engine, 2.0);
+
+        float maxStep = 0.0f;
+        for (std::size_t i = 1; i < out.l.size(); ++i)
+            maxStep = std::max (maxStep, std::abs (out.l[i] - out.l[i - 1]));
+        std::printf ("    max step %.5f\n", maxStep);
+        CHECK (peakOf (out.l) > 0.05f);
+        CHECK (maxStep < 0.03f);
+    });
+
+    run ("removing a sample from the pool removes its players", []
+    {
+        Rig rig;
+        const int a = rig.addSample (makeSine (220.0, 1.0));
+        const int b = rig.addSample (makeSine (330.0, 1.0));
+        rig.field.setPlaying (true);
+        rig.field.addPlayer (0.3, 0.5, a);
+        rig.field.addPlayer (0.5, 0.5, a);
+        rig.field.addPlayer (0.7, 0.5, b);
+        rig.field.addClock (0.5, 0.5, 8);
+        render (rig.engine, 0.2);
+
+        rig.field.removePlayersUsingSample (a);
+        rig.field.setPoolSlot (a, nullptr);
+        rig.pool.remove (a, rig.engine.postedCommands());
+        CHECK (rig.field.getPlayers().size() == 1);
+
+        auto out = render (rig.engine, 0.3);
+        rig.pool.collectGarbage (rig.engine.processedCommands());
+        CHECK (rig.pool.retiredCount() == 0);
+        CHECK (allFinite (out.l));
     });
 
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures, failures == 1 ? "" : "s");
