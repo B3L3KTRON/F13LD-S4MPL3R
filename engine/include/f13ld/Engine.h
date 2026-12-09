@@ -27,6 +27,13 @@ public:
     static constexpr int maxClocks = 16;
     static constexpr int maxPoolSlots = SamplePool::maxSlots;
     static constexpr int maxEventsPerBlock = 512;
+    static constexpr int maxLinks = 128;
+
+    // Link behaviour
+    static constexpr double syncPositionGain = 0.12;   // rate bend per unit phase error
+    static constexpr double syncPositionMaxBend = 0.04;
+    static constexpr double syncLoopSeconds = 3.0;     // time constant of the loop pull
+    static constexpr double jumpMeanSeconds = 4.0;     // average time between jumps
 
     Engine();
 
@@ -57,6 +64,14 @@ public:
 private:
     void applyCommand (const Command& c) noexcept;
     void renderSegment (float* outL, float* outR, int start, int n) noexcept;
+    void applyLinks (double blockSeconds) noexcept;
+
+    struct Link
+    {
+        bool active = false;
+        int a = -1, b = -1;
+        LinkType type = LinkType::syncPosition;
+    };
 
     SpscQueue<Command, 4096> queue;
     std::uint64_t posted = 0;
@@ -68,6 +83,9 @@ private:
     int poolCount = 0;
 
     std::array<ClockEvent, maxEventsPerBlock> events {};
+    std::array<Link, maxLinks> links {};
+    std::array<double, maxPlayers> phaseError {};
+    Rng linkRng { 0x5EEDull };
 
     double sampleRate = 48000.0;
     double bpm = 120.0;

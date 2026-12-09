@@ -54,6 +54,9 @@ private:
         wrapped around a circle. Unit size, centred on 0,0. */
     const juce::Path& sigilFor (const f13ld::SampleData* sample);
 
+    void paintBackground (juce::Graphics& g);
+    void drawLink (juce::Graphics& g, const f13ld::FieldModel::Link& link);
+    void drawLegend (juce::Graphics& g);
     void drawClock (juce::Graphics& g, const f13ld::FieldModel::ClockObject& k);
     void drawPlayer (juce::Graphics& g, const f13ld::FieldModel::PlayerObject& p);
 

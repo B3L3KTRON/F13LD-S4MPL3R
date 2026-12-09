@@ -5,7 +5,7 @@
 namespace
 {
     constexpr int topBarHeight = 56;
-    constexpr int bottomBarHeight = 64;
+    constexpr int bottomBarHeight = 84;
     constexpr double maxSampleSeconds = 600.0; // 10 minutes per file
 }
 
@@ -15,8 +15,14 @@ MainComponent::MainComponent()
 
     addAndMakeVisible (fieldView);
 
-    for (auto* b : { &playButton, &clearButton, &audioButton })
+    for (auto* b : { &playButton, &clearButton, &randomButton, &audioButton })
         addAndMakeVisible (b);
+
+    randomButton.setTooltip ("A new field from your samples: clocks, players, links, tempo");
+    randomButton.onClick = [this] { randomiseField(); };
+
+    addAndMakeVisible (tapeDeck);
+    tapeDeck.onMessage = [this] (const juce::String& m) { showMessage (m); };
 
     playButton.setClickingTogglesState (true);
     playButton.onClick = [this]
@@ -96,6 +102,7 @@ void MainComponent::prepareToPlay (int samplesPerBlockExpected, double sampleRat
     scratchL.assign (size, 0.0f);
     scratchR.assign (size, 0.0f);
     engine.prepare (sampleRate, samplesPerBlockExpected);
+    recorder.prepare (sampleRate);
 }
 
 void MainComponent::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
@@ -115,6 +122,7 @@ void MainComponent::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
     {
         const int n = juce::jmin (chunkMax, info.numSamples - done);
         engine.process (scratchL.data(), scratchR.data(), n);
+        recorder.push (scratchL.data(), scratchR.data(), n);
 
         for (int ch = 0; ch < channels; ++ch)
         {
@@ -215,10 +223,44 @@ void MainComponent::placeFiles (const juce::StringArray& files, juce::Point<doub
 }
 
 //==============================================================================
+void MainComponent::randomiseField()
+{
+    std::vector<int> slots;
+    for (int i = 0; i < pool.size(); ++i)
+        if (pool.get (i) != nullptr)
+            slots.push_back (i);
+
+    if (slots.empty())
+    {
+        showMessage ("Drop some samples first, then press RND");
+        return;
+    }
+
+    const auto result = field.randomise (slots);
+    tempoSlider.setValue (result.tempo, juce::dontSendNotification);
+    loopSlider.setValue (result.loopMaxSeconds, juce::dontSendNotification);
+    showMessage ("New field: " + juce::String (result.players) + " players, " + juce::String (result.clocks)
+                 + (result.clocks == 1 ? " clock, " : " clocks, ") + juce::String (field.getLinks().size()) + " links");
+    fieldView.repaint();
+}
+
+void MainComponent::showMessage (const juce::String& text)
+{
+    message = text;
+    messageUntil = juce::Time::currentTimeMillis() + 5000;
+    statusLabel.setText (message, juce::dontSendNotification);
+}
+
 void MainComponent::timerCallback()
 {
     field.flush();
     pool.collectGarbage (engine.processedCommands());
+
+    if (juce::Time::currentTimeMillis() < messageUntil)
+    {
+        fieldView.repaint();
+        return;
+    }
 
     const float peak = engine.masterPeak();
     const auto db = juce::Decibels::gainToDecibels (peak, -96.0f);
@@ -237,6 +279,7 @@ void MainComponent::applyTheme (int index)
     themeIndex = juce::jlimit (0, static_cast<int> (allThemes().size()) - 1, index);
     const auto& t = allThemes()[static_cast<std::size_t> (themeIndex)];
     fieldView.setTheme (t);
+    tapeDeck.setTheme (t);
 
     auto& lf = getLookAndFeel();
     lf.setColour (juce::ResizableWindow::backgroundColourId, t.background);
@@ -316,12 +359,17 @@ void MainComponent::resized()
     top.removeFromLeft (8);
     clearButton.setBounds (top.removeFromLeft (64));
     top.removeFromLeft (8);
+    randomButton.setBounds (top.removeFromLeft (64));
+    top.removeFromLeft (8);
     audioButton.setBounds (top.removeFromLeft (72));
     themeBox.setBounds (top.removeFromRight (180));
     top.removeFromRight (12);
     statusLabel.setBounds (top);
 
-    auto bottom = area.removeFromBottom (bottomBarHeight).reduced (16, 14);
+    auto bottom = area.removeFromBottom (bottomBarHeight).reduced (16, 10);
+    tapeDeck.setBounds (bottom.removeFromRight (250));
+    bottom.removeFromRight (24);
+    bottom = bottom.withSizeKeepingCentre (bottom.getWidth(), 36);
     const int column = bottom.getWidth() / 3;
 
     auto placeSlider = [&bottom, column] (juce::Label& l, juce::Slider& s)

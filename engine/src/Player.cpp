@@ -264,7 +264,7 @@ void Player::render (float* outL, float* outR, int start, int n) noexcept
             r += readAt (*main.src, true, main.pos) * g;
 
             main.fade = std::min (1.0, main.fade + fadeStep);
-            main.pos += main.rate;
+            main.pos += main.rate * rateBend;
 
             if (main.src == sample && loopLength > 0.0 && main.pos >= loopStart + loopLength)
                 restartHead (loopStart); // seamless wrap: old head becomes the fading tail
@@ -293,6 +293,44 @@ void Player::render (float* outL, float* outR, int start, int n) noexcept
             break;
         }
     }
+}
+
+double Player::loopPhase() const noexcept
+{
+    if (! main.running || main.src != sample || sample == nullptr || loopLength <= 0.0)
+        return -1.0;
+
+    return std::clamp ((main.pos - loopStart) / loopLength, 0.0, 1.0);
+}
+
+double Player::loopStartNorm() const noexcept
+{
+    return sample != nullptr && sample->length() > 0 ? loopStart / static_cast<double> (sample->length()) : 0.0;
+}
+
+double Player::loopLengthNorm() const noexcept
+{
+    return sample != nullptr && sample->length() > 0 ? loopLength / static_cast<double> (sample->length()) : 0.0;
+}
+
+void Player::pullLoopToward (double startNorm, double lengthNorm, double amount) noexcept
+{
+    if (sample == nullptr || amount <= 0.0)
+        return;
+
+    const double len = static_cast<double> (sample->length());
+    const double a = std::clamp (amount, 0.0, 1.0);
+    loopStart += (startNorm * len - loopStart) * a;
+    loopLength += (lengthNorm * len - loopLength) * a;
+    fitLoopWindow (false); // takes effect at the next wrap: no click
+}
+
+void Player::jumpToLoopPhase (double phase) noexcept
+{
+    if (sample == nullptr || loopLength <= 0.0 || ! main.running)
+        return;
+
+    restartHead (loopStart + std::clamp (phase, 0.0, 0.999) * loopLength); // crossfaded
 }
 
 double Player::fadeInGain (double fade) noexcept

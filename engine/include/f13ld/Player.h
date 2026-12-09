@@ -48,6 +48,19 @@ public:
     /** Adds this voice to the output from `start` for `n` samples. */
     void render (float* outL, float* outR, int start, int n) noexcept;
 
+    // Links ---------------------------------------------------------------
+    /** Read position inside the loop window, 0..1, or -1 when silent. */
+    double loopPhase() const noexcept;
+    /** Loop window relative to the sample length, 0..1. */
+    double loopStartNorm() const noexcept;
+    double loopLengthNorm() const noexcept;
+    /** Playback rate multiplier for this block (SYNC POS pull). */
+    void setRateBend (double bend) noexcept { rateBend = bend; }
+    /** Moves the loop window toward a target, by amount 0..1 (SYNC LOOP). */
+    void pullLoopToward (double startNorm, double lengthNorm, double amount) noexcept;
+    /** Crossfades the read head to a phase inside the loop (JUMP). */
+    void jumpToLoopPhase (double phase) noexcept;
+
     /** Stops any read head that still points at `s`. The engine calls this
         when a sample leaves the pool, before its memory can be freed. */
     void forgetSample (const SampleData* s) noexcept;
@@ -92,6 +105,7 @@ private:
     double changeProbability = 0.0;
     double speed = 1.0;
     double rate = 1.0;       // speed * source rate / engine rate
+    double rateBend = 1.0;   // set per block by links
 
     static constexpr int numTails = 3;
 

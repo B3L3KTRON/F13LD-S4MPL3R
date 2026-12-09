@@ -22,9 +22,14 @@ add_library (f13ld_engine STATIC
     engine/src/Engine.cpp
     engine/src/FieldModel.cpp
     engine/src/Player.cpp
-    engine/src/SampleData.cpp)
+    engine/src/Recorder.cpp
+    engine/src/SampleData.cpp
+    engine/src/WavWriter.cpp)
 
 target_include_directories (f13ld_engine PUBLIC engine/include)
+
+find_package (Threads REQUIRED)
+target_link_libraries (f13ld_engine PUBLIC Threads::Threads)
 
 if (MSVC)
     target_compile_options (f13ld_engine PRIVATE /W4)

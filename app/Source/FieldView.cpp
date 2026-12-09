@@ -119,27 +119,172 @@ void FieldView::resized()
         field.setAspectRatio (static_cast<double> (a.getWidth() / a.getHeight()));
 }
 
+void FieldView::paintBackground (juce::Graphics& g)
+{
+    const auto bounds = getLocalBounds().toFloat();
+    const auto area = fieldArea();
+
+    if (theme.name == "Sigils")
+    {
+        // Manuscript paper: a quiet grid of squares, every fourth column a
+        // little stronger, like the columns of a vertical writing sheet.
+        g.fillAll (theme.background);
+        const float cell = 24.0f;
+        int column = 0;
+        for (float x = std::fmod (area.getX(), cell); x < bounds.getRight(); x += cell, ++column)
+        {
+            g.setColour (theme.grid.withAlpha (column % 4 == 0 ? 0.9f : 0.45f));
+            g.drawVerticalLine (juce::roundToInt (x), bounds.getY(), bounds.getBottom());
+        }
+        g.setColour (theme.grid.withAlpha (0.45f));
+        for (float y = std::fmod (area.getY(), cell); y < bounds.getBottom(); y += cell)
+            g.drawHorizontalLine (juce::roundToInt (y), bounds.getX(), bounds.getRight());
+
+        // A single red margin rule, like the edge of a seal.
+        g.setColour (theme.accent.withAlpha (0.35f));
+        g.drawVerticalLine (juce::roundToInt (bounds.getRight() - 18.0f), bounds.getY(), bounds.getBottom());
+    }
+    else if (theme.name == "Instrument panel")
+    {
+        // Oscilloscope screen: glow in the centre, graticule, scan lines.
+        g.setGradientFill (juce::ColourGradient (theme.grid.brighter (0.35f), bounds.getCentre(),
+                                                 theme.background, bounds.getTopLeft(), true));
+        g.fillAll();
+
+        g.setColour (theme.ink.withAlpha (0.07f));
+        for (int i = 0; i <= 10; ++i)
+            g.drawVerticalLine (juce::roundToInt (area.getX() + area.getWidth() * static_cast<float> (i) / 10.0f), area.getY(), area.getBottom());
+        for (int j = 0; j <= 8; ++j)
+            g.drawHorizontalLine (juce::roundToInt (area.getY() + area.getHeight() * static_cast<float> (j) / 8.0f), area.getX(), area.getRight());
+
+        // Fine ticks along the centre axes
+        g.setColour (theme.ink.withAlpha (0.16f));
+        const auto c = area.getCentre();
+        for (int i = 0; i <= 50; ++i)
+        {
+            const float x = area.getX() + area.getWidth() * static_cast<float> (i) / 50.0f;
+            g.drawVerticalLine (juce::roundToInt (x), c.y - 3.0f, c.y + 3.0f);
+        }
+        for (int j = 0; j <= 40; ++j)
+        {
+            const float y = area.getY() + area.getHeight() * static_cast<float> (j) / 40.0f;
+            g.drawHorizontalLine (juce::roundToInt (y), c.x - 3.0f, c.x + 3.0f);
+        }
+
+        g.setColour (juce::Colours::black.withAlpha (0.22f));
+        for (int y = 0; y < getHeight(); y += 3)
+            g.drawHorizontalLine (y, bounds.getX(), bounds.getRight());
+    }
+    else
+    {
+        // Thermal map: every sounding player warms the field around it.
+        g.fillAll (theme.background);
+        for (const auto& p : field.getPlayers())
+        {
+            const float activity = smoothedPeaks[static_cast<std::size_t> (p.id)];
+            if (activity < 0.002f)
+                continue;
+
+            const auto c = toScreen (p.x, p.y);
+            const float radius = 70.0f + 260.0f * juce::jmin (1.0f, std::sqrt (activity));
+            g.setGradientFill (juce::ColourGradient (heat (std::sqrt (activity) * 1.4f).withAlpha (0.35f), c,
+                                                     theme.background.withAlpha (0.0f), c.translated (radius, 0.0f), true));
+            g.fillEllipse (juce::Rectangle<float> (radius * 2.0f, radius * 2.0f).withCentre (c));
+        }
+    }
+}
+
+void FieldView::drawLink (juce::Graphics& g, const f13ld::FieldModel::Link& link)
+{
+    const auto* a = field.findPlayer (link.a);
+    const auto* b = field.findPlayer (link.b);
+    if (a == nullptr || b == nullptr)
+        return;
+
+    const juce::Line<float> line (toScreen (a->x, a->y), toScreen (b->x, b->y));
+    g.setColour (theme.link.withAlpha (0.85f));
+
+    switch (link.type)
+    {
+        case f13ld::LinkType::syncPosition: // one firm line
+            g.drawLine (line, 1.6f);
+            break;
+
+        case f13ld::LinkType::syncLoop:     // two rails
+        {
+            const auto n = juce::Point<float> (-(line.getEndY() - line.getStartY()), line.getEndX() - line.getStartX())
+                               / juce::jmax (1.0f, line.getLength()) * 2.5f;
+            g.drawLine (juce::Line<float> (line.getStart() + n, line.getEnd() + n), 1.0f);
+            g.drawLine (juce::Line<float> (line.getStart() - n, line.getEnd() - n), 1.0f);
+            break;
+        }
+
+        case f13ld::LinkType::jump:         // broken line
+        {
+            const float dashes[] { 3.0f, 5.0f };
+            g.drawDashedLine (line, dashes, 2, 1.4f);
+            break;
+        }
+    }
+}
+
+void FieldView::drawLegend (juce::Graphics& g)
+{
+    auto box = getLocalBounds().toFloat().removeFromBottom (22.0f).removeFromLeft (360.0f).translated (12.0f, -6.0f);
+    g.setFont (juce::FontOptions (10.5f));
+
+    auto item = [&] (f13ld::LinkType type, const juce::String& text)
+    {
+        auto cell = box.removeFromLeft (118.0f);
+        const auto sample = cell.removeFromLeft (26.0f).reduced (2.0f, 0.0f);
+        const juce::Line<float> line (sample.getX(), sample.getCentreY(), sample.getRight(), sample.getCentreY());
+        g.setColour (theme.link.withAlpha (0.85f));
+
+        if (type == f13ld::LinkType::syncPosition)
+            g.drawLine (line, 1.6f);
+        else if (type == f13ld::LinkType::syncLoop)
+        {
+            g.drawLine (line.getStartX(), line.getStartY() - 2.5f, line.getEndX(), line.getEndY() - 2.5f, 1.0f);
+            g.drawLine (line.getStartX(), line.getStartY() + 2.5f, line.getEndX(), line.getEndY() + 2.5f, 1.0f);
+        }
+        else
+        {
+            const float dashes[] { 3.0f, 5.0f };
+            g.drawDashedLine (line, dashes, 2, 1.4f);
+        }
+
+        g.setColour (theme.ink.withAlpha (0.6f));
+        g.drawText (text, cell.withTrimmedLeft (4.0f), juce::Justification::centredLeft);
+    };
+
+    item (f13ld::LinkType::syncPosition, "sync position");
+    item (f13ld::LinkType::syncLoop, "sync loop");
+    item (f13ld::LinkType::jump, "jump");
+}
+
 void FieldView::paint (juce::Graphics& g)
 {
-    g.fillAll (theme.background);
+    // Meter smoothing first: the thermal background uses it.
+    for (const auto& p : field.getPlayers())
+    {
+        auto& level = smoothedPeaks[static_cast<std::size_t> (p.id)];
+        level = juce::jmax (engine.playerPeak (p.id), level * 0.85f);
+    }
 
-    // Grid of quiet dots
-    g.setColour (theme.grid);
-    const auto area = fieldArea();
-    for (int i = 0; i <= 16; ++i)
-        for (int j = 0; j <= 10; ++j)
-            g.fillEllipse (juce::Rectangle<float> (2.0f, 2.0f).withCentre ({ area.getX() + area.getWidth() * static_cast<float> (i) / 16.0f,
-                                                                               area.getY() + area.getHeight() * static_cast<float> (j) / 10.0f }));
+    paintBackground (g);
 
-    // Links from each player to the clock that drives it
+    // Clock links: thin and quiet; player links: the composition, so stronger.
     for (const auto& p : field.getPlayers())
     {
         if (const auto* k = field.findClock (field.clockFor (p)))
         {
-            g.setColour (theme.link.withAlpha (0.55f));
-            g.drawLine (juce::Line<float> (toScreen (p.x, p.y), toScreen (k->x, k->y)), 1.0f);
+            g.setColour (theme.quiet.withAlpha (0.5f));
+            g.drawLine (juce::Line<float> (toScreen (p.x, p.y), toScreen (k->x, k->y)), 0.8f);
         }
     }
+
+    for (const auto& link : field.getLinks())
+        drawLink (g, link);
 
     for (const auto& k : field.getClocks())
         drawClock (g, k);
@@ -151,8 +296,12 @@ void FieldView::paint (juce::Graphics& g)
     {
         g.setColour (theme.quiet);
         g.setFont (juce::FontOptions (14.0f));
-        g.drawFittedText (juce::String::fromUTF8 ("Drop audio files here  \xc2\xb7  double-click for a clock  \xc2\xb7  right-click for options"),
+        g.drawFittedText (juce::String::fromUTF8 ("Drop audio files here  \xc2\xb7  double-click for a clock  \xc2\xb7  RND for a new field"),
                           getLocalBounds().reduced (40), juce::Justification::centred, 2);
+    }
+    else
+    {
+        drawLegend (g);
     }
 }
 
@@ -197,8 +346,7 @@ void FieldView::drawPlayer (juce::Graphics& g, const f13ld::FieldModel::PlayerOb
     const auto c = toScreen (p.x, p.y);
     const auto box = juce::Rectangle<float> (playerSize, playerSize).withCentre (c);
 
-    auto& level = smoothedPeaks[static_cast<std::size_t> (p.id)];
-    level = juce::jmax (engine.playerPeak (p.id), level * 0.85f);
+    const float level = smoothedPeaks[static_cast<std::size_t> (p.id)];
     const float activity = juce::jlimit (0.0f, 1.0f, std::sqrt (level) * 1.6f);
 
     const bool thermal = theme.name == "Thermal map";

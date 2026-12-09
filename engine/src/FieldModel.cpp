@@ -7,7 +7,12 @@
 namespace f13ld
 {
 
-FieldModel::FieldModel (Engine& e, std::uint64_t sessionSeed) : engine (e), seed (sessionSeed) {}
+FieldModel::FieldModel (Engine& e, std::uint64_t sessionSeed)
+    : engine (e), seed (sessionSeed), random (deriveSeed (sessionSeed, 0xF1E1D))
+{
+    for (auto& l : sentLinks)
+        l.a = l.b = -1;
+}
 
 void FieldModel::send (const Command& c)
 {
@@ -109,6 +114,7 @@ void FieldModel::removePlayer (int id)
     send (c);
 
     players.erase (it);
+    sync();
 }
 
 void FieldModel::removeClock (int id)
@@ -259,6 +265,7 @@ void FieldModel::setPlaying (bool shouldPlay)
 
 void FieldModel::setTempo (double bpm)
 {
+    tempo = bpm;
     Command c;
     c.type = CommandType::setTempo;
     c.value = bpm;
@@ -345,7 +352,224 @@ void FieldModel::sync()
         }
     }
 
+    syncLinks();
     flush();
+}
+
+std::optional<LinkType> FieldModel::linkBetween (double ax, double ay, double bx, double by) const noexcept
+{
+    const double dx = (bx - ax) * aspect;
+    const double dy = by - ay;
+    const double d = std::hypot (dx, dy);
+
+    if (d < linkRules.minDistance || d > linkRules.maxDistance)
+        return std::nullopt;
+
+    // 0 deg = side by side, 90 deg = one above the other
+    const double angle = std::atan2 (std::abs (dy), std::abs (dx)) * 180.0 / 3.14159265358979323846;
+    const double tol = linkRules.angleToleranceDeg;
+
+    if (angle >= 90.0 - tol)            return LinkType::syncPosition;
+    if (angle <= tol)                   return LinkType::syncLoop;
+    if (std::abs (angle - 45.0) <= tol) return LinkType::jump;
+    return std::nullopt;
+}
+
+void FieldModel::syncLinks()
+{
+    links.clear();
+
+    for (std::size_t i = 0; i < players.size(); ++i)
+        for (std::size_t j = i + 1; j < players.size(); ++j)
+        {
+            const auto& p = players[i];
+            const auto& q = players[j];
+
+            if (auto type = linkBetween (p.x, p.y, q.x, q.y))
+            {
+                Link l { std::min (p.id, q.id), std::max (p.id, q.id), *type };
+                if (links.size() < static_cast<std::size_t> (Engine::maxLinks))
+                    links.push_back (l);
+            }
+        }
+
+    // Keep links that still exist in their slot; fill freed slots with new ones.
+    std::array<bool, Engine::maxLinks> keep {};
+    std::vector<Link> fresh;
+
+    for (const auto& l : links)
+    {
+        bool found = false;
+        for (std::size_t s = 0; s < sentLinks.size(); ++s)
+            if (sentLinks[s].a >= 0 && sentLinks[s] == l)
+            {
+                keep[s] = true;
+                found = true;
+                break;
+            }
+
+        if (! found)
+            fresh.push_back (l);
+    }
+
+    for (std::size_t s = 0; s < sentLinks.size(); ++s)
+        if (sentLinks[s].a >= 0 && ! keep[s])
+        {
+            Command c;
+            c.type = CommandType::linkClear;
+            c.index = static_cast<std::int32_t> (s);
+            send (c);
+            sentLinks[s] = { -1, -1, LinkType::syncPosition };
+        }
+
+    std::size_t slot = 0;
+    for (const auto& l : fresh)
+    {
+        while (slot < sentLinks.size() && sentLinks[slot].a >= 0)
+            ++slot;
+        if (slot >= sentLinks.size())
+            break;
+
+        Command c;
+        c.type = CommandType::linkSet;
+        c.index = static_cast<std::int32_t> (slot);
+        c.a = l.a;
+        c.b = l.b;
+        c.c = static_cast<std::int32_t> (l.type);
+        send (c);
+        sentLinks[slot] = l;
+    }
+}
+
+FieldModel::RandomResult FieldModel::randomise (const std::vector<int>& poolSlots)
+{
+    RandomResult result;
+    clear();
+
+    if (poolSlots.empty())
+        return result;
+
+    auto& r = random;
+    auto pick = [&r] (std::initializer_list<int> values, std::initializer_list<double> weights)
+    {
+        double total = 0.0;
+        for (double w : weights) total += w;
+        double x = r.uniform() * total;
+        auto v = values.begin();
+        for (double w : weights)
+        {
+            if (x < w) return *v;
+            x -= w;
+            ++v;
+        }
+        return *(values.end() - 1);
+    };
+
+    // Tempo and loop length: musical ranges, loop length on a log scale.
+    result.tempo = std::round (r.range (72.0, 150.0));
+    result.loopMaxSeconds = std::exp (r.range (std::log (0.08), std::log (2.0)));
+    setTempo (result.tempo);
+    setLoopMaxSeconds (result.loopMaxSeconds);
+
+    // Clocks
+    const int clockCount = pick ({ 1, 2, 3 }, { 0.35, 0.45, 0.2 });
+    std::vector<int> clockIds;
+
+    for (int i = 0; i < clockCount; ++i)
+    {
+        const double x = r.range (0.15, 0.85), y = r.range (0.2, 0.8);
+        const int division = pick ({ 2, 4, 8, 16, 32 }, { 0.05, 0.2, 0.35, 0.3, 0.1 });
+
+        if (auto id = addClock (x, y, division))
+        {
+            clockIds.push_back (*id);
+            setClockRadius (*id, r.range (0.16, 0.34));
+
+            if (r.chance (0.4))
+            {
+                const int preset = r.below (4);
+                const int patterns[4][2] { { 8, 3 }, { 16, 5 }, { 16, 7 }, { 16, 11 } };
+                setClockEuclid (*id, patterns[preset][0], patterns[preset][1], r.below (4));
+            }
+
+            if (r.chance (0.35))
+                setClockProbability (*id, r.range (0.5, 0.95));
+        }
+    }
+
+    // Players: spread over all clocks, never on top of each other; about half
+    // are aligned with the previous player so that links form.
+    const int playerCount = std::min (Engine::maxPlayers, 3 + r.below (7));
+    constexpr double minSpacing = 0.11; // in units of the field height
+    bool havePrevious = false;
+    double prevX = 0.0, prevY = 0.0;
+
+    auto freeSpot = [this] (double x, double y)
+    {
+        if (x < 0.04 || x > 0.96 || y < 0.06 || y > 0.94)
+            return false;
+        for (const auto& p : players)
+            if (std::hypot ((p.x - x) * aspect, p.y - y) < minSpacing)
+                return false;
+        return true;
+    };
+
+    for (int i = 0; i < playerCount; ++i)
+    {
+        const auto* k = findClock (clockIds.at (static_cast<std::size_t> (i) % clockIds.size()));
+        double x = k->x, y = k->y;
+        bool placed = false;
+
+        for (int attempt = 0; attempt < 24 && ! placed; ++attempt)
+        {
+            if (havePrevious && attempt < 12 && r.chance (0.5))
+            {
+                const double d = r.range (0.12, 0.22);
+                const double sign = r.chance (0.5) ? 1.0 : -1.0;
+
+                switch (r.below (3))
+                {
+                    case 0:  x = prevX; y = prevY + sign * d; break;                                   // vertical
+                    case 1:  x = prevX + sign * d / aspect; y = prevY; break;                          // horizontal
+                    default: x = prevX + sign * d / aspect / std::sqrt (2.0);                          // diagonal
+                             y = prevY + (r.chance (0.5) ? 1.0 : -1.0) * d / std::sqrt (2.0); break;
+                }
+            }
+            else
+            {
+                const double angle = r.range (0.0, 6.283185307179586);
+                const double dist = k->radius * r.range (0.3, 0.85);
+                x = k->x + dist * std::cos (angle) / aspect;
+                y = k->y + dist * std::sin (angle);
+            }
+
+            placed = freeSpot (x, y);
+        }
+
+        if (! placed)
+            continue;
+
+        const int slot = poolSlots.at (static_cast<std::size_t> (r.below (static_cast<int> (poolSlots.size()))));
+
+        if (auto id = addPlayer (x, y, slot))
+        {
+            const int speedPick = pick ({ 100, 50, 200, 25 }, { 0.6, 0.2, 0.15, 0.05 });
+            if (speedPick != 100)
+                setPlayerSpeed (*id, speedPick / 100.0);
+
+            if (r.chance (0.5))
+                setPlayerChangeProbability (*id, changeProbabilityFromSlider (r.range (0.1, 0.7)));
+
+            prevX = x;
+            prevY = y;
+            havePrevious = true;
+            ++result.players;
+        }
+    }
+
+    result.clocks = static_cast<int> (clocks.size());
+    sync();
+    return result;
 }
 
 double FieldModel::changeProbabilityFromSlider (double slider01) noexcept

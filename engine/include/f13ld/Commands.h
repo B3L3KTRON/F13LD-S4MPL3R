@@ -36,7 +36,19 @@ enum class CommandType : std::uint8_t
     clockDeactivate,   // index
     clockSetDivision,  // index, a: 2, 4, 8, 16 or 32
     clockSetEuclid,    // index, a: steps, b: hits, c: rotation
-    clockSetProbability // index, value: 0..1
+    clockSetProbability, // index, value: 0..1
+
+    // Links between players
+    linkSet,           // index: link slot, a: player A, b: player B, c: LinkType
+    linkClear          // index: link slot
+};
+
+/** How two players influence each other, decided by their geometry. */
+enum class LinkType : std::int32_t
+{
+    syncPosition = 0, // one above the other: read positions converge
+    syncLoop = 1,     // side by side: loop windows converge
+    jump = 2          // on a diagonal: positions swap now and then
 };
 
 struct Command

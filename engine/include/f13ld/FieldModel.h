@@ -2,6 +2,7 @@
 
 #include "Engine.h"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -42,7 +43,45 @@ public:
         double probability = 1.0;
     };
 
+    struct Link
+    {
+        int a = -1, b = -1;   // player IDs, a < b
+        LinkType type = LinkType::syncPosition;
+        bool operator== (const Link& o) const noexcept { return a == o.a && b == o.b && type == o.type; }
+    };
+
+    /** Geometry that forms links. Distances in units of the field height. */
+    struct LinkRules
+    {
+        double maxDistance = 0.32;      // players further apart never link
+        double minDistance = 0.02;      // stacked on top of each other: no link
+        double angleToleranceDeg = 8.0; // how exact an alignment must be
+    };
+
+    /** Values chosen by randomise(), so the UI can show them. */
+    struct RandomResult
+    {
+        double tempo = 120.0;
+        double loopMaxSeconds = 1.0;
+        int players = 0;
+        int clocks = 0;
+    };
+
     explicit FieldModel (Engine& engine, std::uint64_t sessionSeed = 1);
+
+    /** Clears the field and builds a new one from the given pool slots:
+        clocks, players, alignments that form links, tempo and loop length. */
+    RandomResult randomise (const std::vector<int>& poolSlots);
+
+    const std::vector<Link>& getLinks() const noexcept { return links; }
+    void setLinkRules (const LinkRules& r) { linkRules = r; sync(); }
+    const LinkRules& getLinkRules() const noexcept { return linkRules; }
+
+    /** Pure geometry: which link (if any) two positions form. */
+    std::optional<LinkType> linkBetween (double ax, double ay, double bx, double by) const noexcept;
+
+    double getTempo() const noexcept { return tempo; }
+    double getLoopMaxSeconds() const noexcept { return loopMaxSeconds; }
 
     std::optional<int> addPlayer (double x, double y, int sampleSlot);
     std::optional<int> addClock (double x, double y, int division);
@@ -101,16 +140,22 @@ private:
     int freePlayerSlot() const noexcept;
     int freeClockSlot() const noexcept;
     void send (const Command& c);
+    void syncLinks();
 
     Engine& engine;
     std::uint64_t seed;
     std::uint64_t objectCounter = 0;
     double loopMaxSeconds = 1.0;
     double aspect = 1.0;
+    double tempo = 120.0;
+    LinkRules linkRules;
+    Rng random;
 
     std::vector<PlayerObject> players;
     std::vector<ClockObject> clocks;
     std::vector<Command> pending;
+    std::vector<Link> links;                          // current links (for the UI)
+    std::array<Link, Engine::maxLinks> sentLinks {};  // what the engine holds per slot
 };
 
 } // namespace f13ld

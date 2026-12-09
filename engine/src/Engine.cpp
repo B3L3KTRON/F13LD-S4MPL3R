@@ -108,6 +108,83 @@ void Engine::applyCommand (const Command& c) noexcept
         case CommandType::clockSetDivision:    if (clockOk) clock.setDivision (c.a); break;
         case CommandType::clockSetEuclid:      if (clockOk) clock.setEuclid (c.a, c.b, c.c); break;
         case CommandType::clockSetProbability: if (clockOk) clock.setProbability (c.value); break;
+
+        case CommandType::linkSet:
+            if (c.index >= 0 && c.index < maxLinks && c.a >= 0 && c.a < maxPlayers && c.b >= 0 && c.b < maxPlayers && c.a != c.b)
+                links[static_cast<std::size_t> (c.index)] = { true, c.a, c.b, static_cast<LinkType> (c.c) };
+            break;
+
+        case CommandType::linkClear:
+            if (c.index >= 0 && c.index < maxLinks)
+                links[static_cast<std::size_t> (c.index)] = {};
+            break;
+    }
+}
+
+void Engine::applyLinks (double blockSeconds) noexcept
+{
+    phaseError.fill (0.0);
+    const double loopPull = 1.0 - std::exp (-blockSeconds / syncLoopSeconds);
+    const double jumpChance = blockSeconds / jumpMeanSeconds;
+
+    for (const auto& link : links)
+    {
+        if (! link.active)
+            continue;
+
+        auto& pa = players[static_cast<std::size_t> (link.a)];
+        auto& pb = players[static_cast<std::size_t> (link.b)];
+
+        if (! pa.isActive() || ! pb.isActive())
+            continue;
+
+        switch (link.type)
+        {
+            case LinkType::syncPosition:
+            {
+                // Gravitational pull: a slight rate bend, never a jump.
+                const double a = pa.loopPhase(), b = pb.loopPhase();
+                if (a < 0.0 || b < 0.0)
+                    break;
+
+                double err = b - a;
+                if (err > 0.5)  err -= 1.0;
+                if (err < -0.5) err += 1.0;
+
+                phaseError[static_cast<std::size_t> (link.a)] += err;
+                phaseError[static_cast<std::size_t> (link.b)] -= err;
+                break;
+            }
+
+            case LinkType::syncLoop:
+            {
+                const double start = 0.5 * (pa.loopStartNorm() + pb.loopStartNorm());
+                const double length = 0.5 * (pa.loopLengthNorm() + pb.loopLengthNorm());
+                pa.pullLoopToward (start, length, loopPull);
+                pb.pullLoopToward (start, length, loopPull);
+                break;
+            }
+
+            case LinkType::jump:
+            {
+                if (! linkRng.chance (jumpChance))
+                    break;
+
+                const double a = pa.loopPhase(), b = pb.loopPhase();
+                if (a >= 0.0 && b >= 0.0)
+                {
+                    pa.jumpToLoopPhase (b);
+                    pb.jumpToLoopPhase (a);
+                }
+                break;
+            }
+        }
+    }
+
+    for (std::size_t i = 0; i < players.size(); ++i)
+    {
+        const double bend = std::clamp (phaseError[i] * syncPositionGain, -syncPositionMaxBend, syncPositionMaxBend);
+        players[i].setRateBend (1.0 + bend);
     }
 }
 
@@ -134,8 +211,8 @@ void Engine::process (float* outL, float* outR, int numSamples) noexcept
         ++applied;
     }
 
-    std::memset (outL, 0, sizeof (float) * static_cast<std::size_t> (numSamples));
-    std::memset (outR, 0, sizeof (float) * static_cast<std::size_t> (numSamples));
+    std::fill_n (outL, numSamples, 0.0f);
+    std::fill_n (outR, numSamples, 0.0f);
 
     // 1. Collect every clock tick in this block, with its exact sample offset.
     const double samplesPerBeat = sampleRate * 60.0 / bpm;
@@ -161,6 +238,8 @@ void Engine::process (float* outL, float* outR, int numSamples) noexcept
 
         events[static_cast<std::size_t> (j + 1)] = ev;
     }
+
+    applyLinks (static_cast<double> (numSamples) / sampleRate);
 
     // 2. Render in segments split at each tick, so triggers are sample-accurate.
     const PoolView pool { poolSlots.data(), poolCount };
