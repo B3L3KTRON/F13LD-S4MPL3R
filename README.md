@@ -9,10 +9,13 @@ probability compose with them. Position is meaning.
 
 ## What works now
 
-- **Field**: drop audio files or folders onto the field to create players
+- **Sample shelf** (left): every loaded sample with its sigil
+  - drop files or folders on the shelf to park them, drag a tile into the field to play it
+  - right-click a tile to remove the sample (and its players)
+- **Field**: drop audio files or folders onto the field to park and place them at once
 - **Clocks**: double-click for a 1/8 clock, or right-click for 1/2 to 1/32
   - a clock drives every player inside its reach; the nearest clock wins
-  - scroll on a clock to change its reach
+  - drag the edge of a circle to change its reach (or scroll over it)
   - Euclidean patterns E(3,8), E(5,16), E(7,16), E(11,16) and trigger probability
 - **Players**: crossfaded loop windows that drift on every trigger, speed 1/4x to 2x,
   random sample swaps (never / rarely / sometimes / often)

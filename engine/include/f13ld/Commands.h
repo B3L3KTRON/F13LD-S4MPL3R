@@ -30,6 +30,7 @@ enum class CommandType : std::uint8_t
     playerSetChangeProbability, // index, value: 0..1 per trigger
     playerSetLoopMax,  // index, value: seconds
     playerSetDrift,    // index, value: 0..1
+    playerSetFx,       // index, a: FxType, value: amount 0..1
 
     // Clocks
     clockActivate,     // index, seed

@@ -42,6 +42,13 @@ public:
     int getSampleSlot() const noexcept { return sampleSlot; }
     const SampleData* getSample() const noexcept { return sample; }
 
+    /** Plays the loop backwards (a reverse zone). Turns around crossfaded. */
+    void setReverse (bool shouldReverse) noexcept;
+    bool isReverse() const noexcept { return reverse; }
+
+    /** True when the voice produces no sound and needs no processing. */
+    bool isIdle() const noexcept;
+
     /** Called by the engine at the exact sample of a clock tick. */
     void trigger (const PoolView& pool) noexcept;
 
@@ -86,12 +93,14 @@ private:
     void fitLoopWindow (bool randomise) noexcept;
     void driftLoopWindow() noexcept;
     void updateRate() noexcept;
+    double loopEntry() const noexcept;
     static double fadeInGain (double fade) noexcept;
     bool anyTailRunning() const noexcept;
     static float readAt (const SampleData& s, bool rightChannel, double pos) noexcept;
 
     bool active = false;
     bool deactivating = false;
+    bool reverse = false;
     double sampleRate = 48000.0;
 
     const SampleData* sample = nullptr;

@@ -31,7 +31,21 @@ public:
         // Last state sent to the engine
         int sentClock = -2;
         double sentPan = 2.0;
+        std::array<double, fxCount> sentFx { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
     };
+
+    /** An effect zone: every player in its reach gets the effect,
+        full strength in the centre, fading out toward the edge. */
+    struct ZoneObject
+    {
+        int id = -1;
+        double x = 0.5, y = 0.5;
+        FxType type = FxType::lowPass;
+        double radius = 0.2;
+        double amount = 1.0; // depth at the centre, 0..1
+    };
+
+    static constexpr int maxZones = 16;
 
     struct ClockObject
     {
@@ -65,6 +79,7 @@ public:
         double loopMaxSeconds = 1.0;
         int players = 0;
         int clocks = 0;
+        int zones = 0;
     };
 
     explicit FieldModel (Engine& engine, std::uint64_t sessionSeed = 1);
@@ -85,6 +100,21 @@ public:
 
     std::optional<int> addPlayer (double x, double y, int sampleSlot);
     std::optional<int> addClock (double x, double y, int division);
+    std::optional<int> addZone (double x, double y, FxType type);
+    void removeZone (int id);
+    void moveZone (int id, double x, double y);
+    void setZoneRadius (int id, double radius);
+    void setZoneAmount (int id, double amount);
+    void setZoneType (int id, FxType type);
+    const std::vector<ZoneObject>& getZones() const noexcept { return zones; }
+    const ZoneObject* findZone (int id) const noexcept;
+
+    /** Effect amount a player gets from all zones (strongest zone of each type wins). */
+    double fxAmountFor (const PlayerObject& p, FxType type) const noexcept;
+
+    /** Removes every player that plays the given pool slot. */
+    void removePlayersUsingSample (int poolSlot);
+
     void removePlayer (int id);
     void removeClock (int id);
     void clear();
@@ -136,6 +166,7 @@ public:
 
 private:
     PlayerObject* findPlayerMutable (int id) noexcept;
+    ZoneObject* findZoneMutable (int id) noexcept;
     ClockObject* findClockMutable (int id) noexcept;
     int freePlayerSlot() const noexcept;
     int freeClockSlot() const noexcept;
@@ -153,6 +184,7 @@ private:
 
     std::vector<PlayerObject> players;
     std::vector<ClockObject> clocks;
+    std::vector<ZoneObject> zones;
     std::vector<Command> pending;
     std::vector<Link> links;                          // current links (for the UI)
     std::array<Link, Engine::maxLinks> sentLinks {};  // what the engine holds per slot

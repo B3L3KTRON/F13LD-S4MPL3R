@@ -2,6 +2,7 @@
 
 #include "Clock.h"
 #include "Commands.h"
+#include "Effects.h"
 #include "Player.h"
 #include "SampleData.h"
 #include "SpscQueue.h"
@@ -9,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <vector>
 
 namespace f13ld
 {
@@ -28,6 +30,13 @@ public:
     static constexpr int maxPoolSlots = SamplePool::maxSlots;
     static constexpr int maxEventsPerBlock = 512;
     static constexpr int maxLinks = 128;
+    static constexpr int blockSize = 256;   // internal processing block
+
+    // Send buses
+    static constexpr double delayBeats = 0.75;   // dotted eighth
+    static constexpr float delayFeedback = 0.5f;
+    static constexpr float delayWet = 0.6f;
+    static constexpr float reverbWet = 0.8f;  // full send: wet about 4 dB under dry
 
     // Link behaviour
     static constexpr double syncPositionGain = 0.12;   // rate bend per unit phase error
@@ -49,8 +58,11 @@ public:
     /** Number of commands the audio thread has applied. */
     std::uint64_t processedCommands() const noexcept { return processed.load (std::memory_order_acquire); }
 
-    /** Renders one block. Output buffers are overwritten. */
+    /** Renders one block of any size. Output buffers are overwritten. */
     void process (float* outL, float* outR, int numSamples) noexcept;
+
+    /** Effect amount a player currently has (smoothed), for the UI. */
+    float playerFx (int index, FxType type) const noexcept;
 
     // Meters for the UI ------------------------------------------------------
     float playerPeak (int index) const noexcept { return playerPeaks[static_cast<std::size_t> (index)].load (std::memory_order_relaxed); }
@@ -63,7 +75,10 @@ public:
 
 private:
     void applyCommand (const Command& c) noexcept;
-    void renderSegment (float* outL, float* outR, int start, int n) noexcept;
+    void processBlock (float* outL, float* outR, int n, float& peak) noexcept;
+    void renderSegment (int start, int n) noexcept;
+    float* bufferL (std::size_t player) noexcept { return playerBuffers.data() + player * 2 * blockSize; }
+    float* bufferR (std::size_t player) noexcept { return bufferL (player) + blockSize; }
     void applyLinks (double blockSeconds) noexcept;
 
     struct Link
@@ -84,6 +99,12 @@ private:
 
     std::array<ClockEvent, maxEventsPerBlock> events {};
     std::array<Link, maxLinks> links {};
+    std::array<PlayerFx, maxPlayers> fx {};
+    std::vector<float> playerBuffers;                       // maxPlayers x 2 x blockSize
+    std::array<float, blockSize> sendDelayL {}, sendDelayR {}, sendReverbL {}, sendReverbR {};
+    PingPongDelay delay;
+    Reverb reverb;
+    std::array<std::atomic<float>, maxPlayers * fxCount> fxMeters {};
     std::array<double, maxPlayers> phaseError {};
     Rng linkRng { 0x5EEDull };
 

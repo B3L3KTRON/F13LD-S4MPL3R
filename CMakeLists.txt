@@ -19,6 +19,7 @@ option (F13LD_BUILD_TESTS "Build the engine tests and tools" ON)
 # --- Engine: plain C++20, no JUCE, testable anywhere ---------------------------
 add_library (f13ld_engine STATIC
     engine/src/Clock.cpp
+    engine/src/Effects.cpp
     engine/src/Engine.cpp
     engine/src/FieldModel.cpp
     engine/src/Player.cpp

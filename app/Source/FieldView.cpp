@@ -17,6 +17,9 @@ namespace
         probabilityBase = 400,   // + percent
         speedHalf = 500, speedOne, speedTwo, speedQuarter,
         changeNever = 600, changeRare, changeSometimes, changeOften,
+        addZoneBase = 700,       // + FxType
+        zoneTypeBase = 720,      // + FxType
+        zoneDepthBase = 740,     // + percent
         removeItem = 900
     };
 }
@@ -51,12 +54,21 @@ juce::Point<float> FieldView::toScreen (double x, double y) const
     return { a.getX() + static_cast<float> (x) * a.getWidth(), a.getY() + static_cast<float> (y) * a.getHeight() };
 }
 
+float FieldView::reachPixels (double radius) const
+{
+    return static_cast<float> (radius) * fieldArea().getHeight();
+}
+
 FieldView::Hit FieldView::hitAt (juce::Point<float> p) const
 {
-    // Clocks sit on top, so they win when both overlap.
+    // Centre markers first: clocks, then zones, then players.
     for (const auto& k : field.getClocks())
         if (toScreen (k.x, k.y).getDistanceFrom (p) < clockSize)
             return { Hit::Kind::clock, k.id };
+
+    for (const auto& z : field.getZones())
+        if (toScreen (z.x, z.y).getDistanceFrom (p) < zoneMarkerSize + 4.0f)
+            return { Hit::Kind::zone, z.id };
 
     const auto& players = field.getPlayers();
     for (auto it = players.rbegin(); it != players.rend(); ++it)
@@ -66,6 +78,15 @@ FieldView::Hit FieldView::hitAt (juce::Point<float> p) const
             return { Hit::Kind::player, it->id };
     }
 
+    // Then the edges of the circles, to resize them.
+    for (const auto& k : field.getClocks())
+        if (std::abs (toScreen (k.x, k.y).getDistanceFrom (p) - reachPixels (k.radius)) < ringGrab)
+            return { Hit::Kind::clockRing, k.id };
+
+    for (const auto& z : field.getZones())
+        if (std::abs (toScreen (z.x, z.y).getDistanceFrom (p) - reachPixels (z.radius)) < ringGrab)
+            return { Hit::Kind::zoneRing, z.id };
+
     return {};
 }
 
@@ -74,42 +95,7 @@ const juce::Path& FieldView::sigilFor (const f13ld::SampleData* sample)
     if (auto it = sigils.find (sample); it != sigils.end())
         return it->second;
 
-    juce::Path path;
-
-    if (sample != nullptr && sample->length() > 0)
-    {
-        constexpr int bands = 48;
-        std::array<float, bands> rms {};
-        float maxRms = 1.0e-6f;
-        const auto len = sample->length();
-
-        for (int b = 0; b < bands; ++b)
-        {
-            const auto from = len * static_cast<std::size_t> (b) / bands;
-            const auto to = juce::jmax (from + 1, len * static_cast<std::size_t> (b + 1) / bands);
-            double sum = 0.0;
-
-            for (auto i = from; i < to && i < len; ++i)
-                sum += static_cast<double> (sample->left[i]) * sample->left[i];
-
-            rms[static_cast<std::size_t> (b)] = static_cast<float> (std::sqrt (sum / static_cast<double> (to - from)));
-            maxRms = juce::jmax (maxRms, rms[static_cast<std::size_t> (b)]);
-        }
-
-        for (int b = 0; b < bands; ++b)
-        {
-            const float angle = juce::MathConstants<float>::twoPi * static_cast<float> (b) / bands;
-            const float radius = 0.25f + 0.75f * rms[static_cast<std::size_t> (b)] / maxRms;
-            const juce::Point<float> pt (radius * std::sin (angle), -radius * std::cos (angle));
-
-            if (b == 0) path.startNewSubPath (pt);
-            else        path.lineTo (pt);
-        }
-
-        path.closeSubPath();
-    }
-
-    return sigils.emplace (sample, std::move (path)).first->second;
+    return sigils.emplace (sample, makeSigil (sample)).first->second;
 }
 
 void FieldView::resized()
@@ -283,6 +269,9 @@ void FieldView::paint (juce::Graphics& g)
         }
     }
 
+    for (const auto& z : field.getZones())
+        drawZone (g, z);
+
     for (const auto& link : field.getLinks())
         drawLink (g, link);
 
@@ -303,6 +292,43 @@ void FieldView::paint (juce::Graphics& g)
     {
         drawLegend (g);
     }
+}
+
+void FieldView::drawZone (juce::Graphics& g, const f13ld::FieldModel::ZoneObject& z)
+{
+    const auto c = toScreen (z.x, z.y);
+    const float r = reachPixels (z.radius);
+
+    // Fill fades toward the edge, like the effect itself.
+    g.setGradientFill (juce::ColourGradient (theme.link.withAlpha (0.16f * static_cast<float> (z.amount)), c,
+                                             theme.link.withAlpha (0.0f), c.translated (r, 0.0f), true));
+    g.fillEllipse (juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (c));
+
+    juce::Path ring;
+    ring.addEllipse (juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (c));
+    juce::Path dashed;
+    const float dashes[] { 6.0f, 5.0f };
+    juce::PathStrokeType (1.0f).createDashedStroke (dashed, ring, dashes, 2);
+    g.setColour (theme.link.withAlpha (0.6f));
+    g.fillPath (dashed);
+
+    // Marker: a square with the effect's symbol
+    const auto box = juce::Rectangle<float> (zoneMarkerSize * 2.0f, zoneMarkerSize * 2.0f).withCentre (c);
+    g.setColour (theme.background.withAlpha (0.85f));
+    g.fillRect (box);
+    g.setColour (theme.link);
+    g.drawRect (box, 1.2f);
+    g.strokePath (fxSymbol (z.type), juce::PathStrokeType (1.4f),
+                  juce::RectanglePlacement (juce::RectanglePlacement::centred)
+                      .getTransformToFit ({ 0.0f, 0.0f, 1.0f, 1.0f }, box.reduced (6.0f)));
+
+    g.setColour (theme.ink);
+    g.setFont (juce::FontOptions (11.0f));
+    juce::String label = fxName (z.type).toUpperCase();
+    if (z.amount < 0.999)
+        label << "  " << juce::roundToInt (z.amount * 100.0) << "%";
+    g.drawText (label, juce::Rectangle<float> (140.0f, 14.0f).withCentre ({ c.x, box.getBottom() + 10.0f }),
+                juce::Justification::centred);
 }
 
 void FieldView::drawClock (juce::Graphics& g, const f13ld::FieldModel::ClockObject& k)
@@ -382,9 +408,12 @@ void FieldView::mouseDown (const juce::MouseEvent& e)
     {
         switch (hit.kind)
         {
-            case Hit::Kind::player: showPlayerMenu (hit.id); break;
-            case Hit::Kind::clock:  showClockMenu (hit.id); break;
-            case Hit::Kind::none:   showEmptyMenu (toField (e.position)); break;
+            case Hit::Kind::player:    showPlayerMenu (hit.id); break;
+            case Hit::Kind::clock:
+            case Hit::Kind::clockRing: showClockMenu (hit.id); break;
+            case Hit::Kind::zone:
+            case Hit::Kind::zoneRing:  showZoneMenu (hit.id); break;
+            case Hit::Kind::none:      showEmptyMenu (toField (e.position)); break;
         }
         return;
     }
@@ -395,15 +424,42 @@ void FieldView::mouseDown (const juce::MouseEvent& e)
 void FieldView::mouseDrag (const juce::MouseEvent& e)
 {
     const auto pos = toField (e.position);
+    const double heightPx = static_cast<double> (fieldArea().getHeight());
 
-    if (dragging.kind == Hit::Kind::player)
-        field.movePlayer (dragging.id, pos.x, pos.y);
-    else if (dragging.kind == Hit::Kind::clock)
-        field.moveClock (dragging.id, pos.x, pos.y);
-    else
-        return;
+    switch (dragging.kind)
+    {
+        case Hit::Kind::player: field.movePlayer (dragging.id, pos.x, pos.y); break;
+        case Hit::Kind::clock:  field.moveClock (dragging.id, pos.x, pos.y); break;
+        case Hit::Kind::zone:   field.moveZone (dragging.id, pos.x, pos.y); break;
+
+        case Hit::Kind::clockRing:
+            if (const auto* k = field.findClock (dragging.id))
+                field.setClockRadius (dragging.id, static_cast<double> (toScreen (k->x, k->y).getDistanceFrom (e.position)) / heightPx);
+            break;
+
+        case Hit::Kind::zoneRing:
+            if (const auto* z = field.findZone (dragging.id))
+                field.setZoneRadius (dragging.id, static_cast<double> (toScreen (z->x, z->y).getDistanceFrom (e.position)) / heightPx);
+            break;
+
+        case Hit::Kind::none:
+            return;
+    }
 
     repaint();
+}
+
+void FieldView::mouseMove (const juce::MouseEvent& e)
+{
+    switch (hitAt (e.position).kind)
+    {
+        case Hit::Kind::clockRing:
+        case Hit::Kind::zoneRing: setMouseCursor (juce::MouseCursor::UpDownLeftRightResizeCursor); break;
+        case Hit::Kind::none:     setMouseCursor (juce::MouseCursor::NormalCursor); break;
+        case Hit::Kind::player:
+        case Hit::Kind::clock:
+        case Hit::Kind::zone:     setMouseCursor (juce::MouseCursor::DraggingHandCursor); break;
+    }
 }
 
 void FieldView::mouseUp (const juce::MouseEvent& e)
@@ -429,29 +485,60 @@ void FieldView::mouseDoubleClick (const juce::MouseEvent& e)
 void FieldView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
     const auto hit = hitAt (e.position);
+    const double delta = static_cast<double> (wheel.deltaY) * 0.08;
 
-    if (hit.kind == Hit::Kind::clock)
+    if (hit.kind == Hit::Kind::clock || hit.kind == Hit::Kind::clockRing)
+    {
         if (const auto* k = field.findClock (hit.id))
-        {
-            field.setClockRadius (hit.id, k->radius + static_cast<double> (wheel.deltaY) * 0.08);
-            repaint();
-        }
+            field.setClockRadius (hit.id, k->radius + delta);
+    }
+    else if (hit.kind == Hit::Kind::zone || hit.kind == Hit::Kind::zoneRing)
+    {
+        if (const auto* z = field.findZone (hit.id))
+            field.setZoneRadius (hit.id, z->radius + delta);
+    }
+
+    repaint();
+}
+
+bool FieldView::isInterestedInDragSource (const SourceDetails& details)
+{
+    return details.description.toString().startsWith ("pool:");
+}
+
+void FieldView::itemDropped (const SourceDetails& details)
+{
+    const int slot = details.description.toString().fromFirstOccurrenceOf ("pool:", false, false).getIntValue();
+    const auto pos = toField (details.localPosition.toFloat());
+    field.addPlayer (pos.x, pos.y, slot);
+    repaint();
 }
 
 void FieldView::showEmptyMenu (juce::Point<double> at)
 {
-    juce::PopupMenu menu;
-    menu.addSectionHeader ("Add clock");
+    juce::PopupMenu clocks;
     for (int d : divisions)
-        menu.addItem (addClockBase + d, divisionLabel (d));
+        clocks.addItem (addClockBase + d, divisionLabel (d));
+
+    juce::PopupMenu zones;
+    for (int t = 0; t < f13ld::fxCount; ++t)
+        zones.addItem (addZoneBase + t, fxName (static_cast<f13ld::FxType> (t)));
+
+    juce::PopupMenu menu;
+    menu.addSubMenu ("Add clock", clocks);
+    menu.addSubMenu ("Add effect zone", zones);
 
     juce::Component::SafePointer<FieldView> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options(), [safe, at] (int result)
     {
-        if (safe == nullptr || result < addClockBase || result > addClockBase + 32)
+        if (safe == nullptr)
             return;
 
-        safe->field.addClock (at.x, at.y, result - addClockBase);
+        if (result >= addClockBase && result <= addClockBase + 32)
+            safe->field.addClock (at.x, at.y, result - addClockBase);
+        else if (result >= addZoneBase && result < addZoneBase + f13ld::fxCount)
+            safe->field.addZone (at.x, at.y, static_cast<f13ld::FxType> (result - addZoneBase));
+
         safe->repaint();
     });
 }
@@ -502,6 +589,40 @@ void FieldView::showClockMenu (int id)
         else if (r == euclid1116)                               f.setClockEuclid (id, 16, 11, 0);
         else if (r >= probabilityBase && r <= probabilityBase + 100) f.setClockProbability (id, (r - probabilityBase) / 100.0);
 
+        safe->repaint();
+    });
+}
+
+void FieldView::showZoneMenu (int id)
+{
+    const auto* z = field.findZone (id);
+    if (z == nullptr)
+        return;
+
+    juce::PopupMenu type;
+    for (int t = 0; t < f13ld::fxCount; ++t)
+        type.addItem (zoneTypeBase + t, fxName (static_cast<f13ld::FxType> (t)), true, static_cast<int> (z->type) == t);
+
+    juce::PopupMenu depth;
+    for (int pct : { 100, 75, 50, 25 })
+        depth.addItem (zoneDepthBase + pct, juce::String (pct) + " %", true, juce::roundToInt (z->amount * 100.0) == pct);
+
+    juce::PopupMenu menu;
+    menu.addSubMenu ("Effect", type);
+    menu.addSubMenu ("Depth", depth);
+    menu.addSeparator();
+    menu.addItem (removeItem, "Remove zone");
+
+    juce::Component::SafePointer<FieldView> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options(), [safe, id] (int r)
+    {
+        if (safe == nullptr || r == 0)
+            return;
+
+        auto& f = safe->field;
+        if (r == removeItem)                                           f.removeZone (id);
+        else if (r >= zoneTypeBase && r < zoneTypeBase + f13ld::fxCount) f.setZoneType (id, static_cast<f13ld::FxType> (r - zoneTypeBase));
+        else if (r >= zoneDepthBase && r <= zoneDepthBase + 100)        f.setZoneAmount (id, (r - zoneDepthBase) / 100.0);
         safe->repaint();
     });
 }

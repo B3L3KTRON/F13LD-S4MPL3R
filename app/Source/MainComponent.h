@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FieldView.h"
+#include "SampleShelf.h"
 #include "TapeDeck.h"
 #include "Theme.h"
 
@@ -15,6 +16,7 @@
 
 class MainComponent : public juce::AudioAppComponent,
                       public juce::FileDragAndDropTarget,
+                      public juce::DragAndDropContainer,
                       private juce::Timer
 {
 public:
@@ -47,6 +49,9 @@ private:
 
     void applyTheme (int index);
     void randomiseField();
+    void removeSample (int slot);
+    /** Loads files and folders into the pool. Returns the new slots. */
+    std::vector<int> loadFiles (const juce::StringArray& paths);
     void showMessage (const juce::String& text);
     void showAudioSettings();
     void setupSlider (juce::Slider& s, juce::Label& l, const juce::String& name);
@@ -62,6 +67,7 @@ private:
     std::vector<float> scratchL, scratchR;
 
     FieldView fieldView { field, engine, pool };
+    SampleShelf shelf { pool };
 
     TapeDeck tapeDeck { recorder };
     juce::TooltipWindow tooltips { this, 600 };

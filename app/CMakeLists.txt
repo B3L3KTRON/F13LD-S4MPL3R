@@ -10,7 +10,8 @@ target_sources (F13LD_S4MPL3R PRIVATE
     Source/Main.cpp
     Source/MainComponent.cpp
     Source/FieldView.cpp
-    Source/TapeDeck.cpp)
+    Source/TapeDeck.cpp
+    Source/SampleShelf.cpp)
 
 target_compile_definitions (F13LD_S4MPL3R PRIVATE
     JUCE_WEB_BROWSER=0

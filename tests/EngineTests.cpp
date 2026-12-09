@@ -462,6 +462,121 @@ int main()
         CHECK (last == 4999.0f);
     });
 
+
+    run ("zone strength: full in the centre, zero at the edge, reverse is a switch", []
+    {
+        Engine engine;
+        FieldModel field (engine);
+        const int lp = *field.addZone (0.5, 0.5, FxType::lowPass);
+        field.setZoneRadius (lp, 0.2);
+        field.addZone (0.5, 0.5, FxType::reverse);
+
+        FieldModel::PlayerObject p;
+        p.x = 0.5; p.y = 0.5;
+        CHECK (std::abs (field.fxAmountFor (p, FxType::lowPass) - 1.0) < 1.0e-9);
+        p.y = 0.6; // halfway to the edge
+        const double half = field.fxAmountFor (p, FxType::lowPass);
+        CHECK (half > 0.4 && half < 0.9);
+        p.y = 0.71;
+        CHECK (field.fxAmountFor (p, FxType::lowPass) == 0.0);
+        p.y = 0.65;
+        CHECK (field.fxAmountFor (p, FxType::reverse) == 1.0);
+        CHECK (field.fxAmountFor (p, FxType::crush) == 0.0);
+
+        field.setZoneAmount (lp, 0.5);
+        p.y = 0.5;
+        CHECK (std::abs (field.fxAmountFor (p, FxType::lowPass) - 0.5) < 1.0e-9);
+    });
+
+    run ("low-pass zone takes the highs out", []
+    {
+        auto rms = [] (bool withZone)
+        {
+            Rig rig;
+            const int slot = rig.addSample (makeSine (8000.0, 3.0));
+            rig.field.setPlaying (true);
+            rig.field.addPlayer (0.5, 0.5, slot);
+            rig.field.addClock (0.5, 0.5, 4);
+            if (withZone)
+                rig.field.addZone (0.5, 0.5, FxType::lowPass);
+            auto out = render (rig.engine, 1.5);
+            double sum = 0.0;
+            for (std::size_t i = 24000; i < out.l.size(); ++i)
+                sum += static_cast<double> (out.l[i]) * out.l[i];
+            return std::sqrt (sum / static_cast<double> (out.l.size() - 24000));
+        };
+
+        const double dry = rms (false), filtered = rms (true);
+        std::printf ("    8 kHz: dry %.4f, low-passed %.5f\n", dry, filtered);
+        CHECK (dry > 0.05);
+        CHECK (filtered < dry * 0.05); // at least 26 dB down
+    });
+
+    run ("delay and reverb ring out after the players stop", []
+    {
+        for (auto type : { FxType::delay, FxType::reverb })
+        {
+            Rig rig;
+            const int slot = rig.addSample (makeSine (440.0, 2.0));
+            rig.field.setPlaying (true);
+            rig.field.addPlayer (0.5, 0.5, slot);
+            rig.field.addClock (0.5, 0.5, 8);
+            rig.field.addZone (0.5, 0.5, type);
+            auto on = render (rig.engine, 1.0);
+            CHECK (allFinite (on.l) && allFinite (on.r));
+
+            rig.field.setPlaying (false);
+            auto after = render (rig.engine, 0.6);
+            const float tail = peakOf (after.l, 9600) + peakOf (after.r, 9600); // 200..600 ms after stop
+            std::printf ("    %s tail peak %.4f\n", type == FxType::delay ? "delay " : "reverb", tail);
+            CHECK (tail > 0.005f);
+            CHECK (peakOf (on.l) <= Engine::ceiling + 1.0e-6f);
+        }
+    });
+
+    run ("reverse playback sounds and stays click-free", []
+    {
+        Rig rig;
+        const int slot = rig.addSample (makeSine (110.0, 3.0));
+        rig.field.setLoopMaxSeconds (0.08);
+        rig.field.setPlaying (true);
+        rig.field.addPlayer (0.5, 0.5, slot);
+        rig.field.addClock (0.5, 0.5, 16);
+        render (rig.engine, 0.3);
+        rig.field.addZone (0.5, 0.5, FxType::reverse); // turn around while playing
+        auto out = render (rig.engine, 2.0);
+
+        float maxStep = 0.0f;
+        for (std::size_t i = 1; i < out.l.size(); ++i)
+            maxStep = std::max (maxStep, std::abs (out.l[i] - out.l[i - 1]));
+        std::printf ("    max step %.5f\n", maxStep);
+        CHECK (peakOf (out.l) > 0.05f);
+        CHECK (maxStep < 0.03f);
+    });
+
+    run ("removing a sample from the pool removes its players", []
+    {
+        Rig rig;
+        const int a = rig.addSample (makeSine (220.0, 1.0));
+        const int b = rig.addSample (makeSine (330.0, 1.0));
+        rig.field.setPlaying (true);
+        rig.field.addPlayer (0.3, 0.5, a);
+        rig.field.addPlayer (0.5, 0.5, a);
+        rig.field.addPlayer (0.7, 0.5, b);
+        rig.field.addClock (0.5, 0.5, 8);
+        render (rig.engine, 0.2);
+
+        rig.field.removePlayersUsingSample (a);
+        rig.field.setPoolSlot (a, nullptr);
+        rig.pool.remove (a, rig.engine.postedCommands());
+        CHECK (rig.field.getPlayers().size() == 1);
+
+        auto out = render (rig.engine, 0.3);
+        rig.pool.collectGarbage (rig.engine.processedCommands());
+        CHECK (rig.pool.retiredCount() == 0);
+        CHECK (allFinite (out.l));
+    });
+
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

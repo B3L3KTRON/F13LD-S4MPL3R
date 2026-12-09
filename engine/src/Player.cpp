@@ -25,6 +25,7 @@ void Player::activate (std::uint64_t seed) noexcept
 {
     active = true;
     deactivating = false;
+    reverse = false;
     rng.reseed (seed);
     clock = -1;
     gate = gateTarget = 0.0;
@@ -111,20 +112,24 @@ void Player::fitLoopWindow (bool randomise) noexcept
         return;
     }
 
-    // Keep room after the loop end, so a fading tail never reads past the data.
-    const double margin = crossfadeSeconds * sample->sampleRate * 4.0 + 4.0;
-    const double len = std::max (4.0, static_cast<double> (sample->length()) - margin);
-    const double maxLen = std::min (len, loopMaxSeconds * sample->sampleRate);
+    // Keep room before the loop start and after its end, so a fading tail
+    // never reads past the data in either playback direction.
+    const double margin = std::min (crossfadeSeconds * sample->sampleRate * 4.0 + 4.0,
+                                    static_cast<double> (sample->length()) * 0.25);
+    const double lo = margin;
+    const double hi = std::max (lo + 4.0, static_cast<double> (sample->length()) - margin);
+    const double span = hi - lo;
+    const double maxLen = std::min (span, loopMaxSeconds * sample->sampleRate);
     const double minLen = std::min (maxLen, 0.01 * sample->sampleRate);
 
     if (randomise || loopLength <= 0.0)
     {
         loopLength = maxLen * rng.range (0.35, 1.0);
-        loopStart = rng.range (0.0, len - loopLength);
+        loopStart = lo + rng.range (0.0, span - loopLength);
     }
 
     loopLength = std::clamp (loopLength, minLen, maxLen);
-    loopStart = std::clamp (loopStart, 0.0, len - loopLength);
+    loopStart = std::clamp (loopStart, lo, hi - loopLength);
 }
 
 void Player::driftLoopWindow() noexcept
@@ -167,7 +172,7 @@ void Player::trigger (const PoolView& pool) noexcept
 
     driftLoopWindow();
     gateTarget = 1.0;
-    restartHead (loopStart);
+    restartHead (loopEntry());
 }
 
 void Player::restartHead (double newPos) noexcept
@@ -193,7 +198,7 @@ void Player::restartHead (double newPos) noexcept
 
     main.src = sample;
     main.pos = newPos;
-    main.rate = rate;
+    main.rate = reverse ? -rate : rate;
     main.fade = 0.0;
     main.running = sample != nullptr;
 }
@@ -266,10 +271,13 @@ void Player::render (float* outL, float* outR, int start, int n) noexcept
             main.fade = std::min (1.0, main.fade + fadeStep);
             main.pos += main.rate * rateBend;
 
-            if (main.src == sample && loopLength > 0.0 && main.pos >= loopStart + loopLength)
-                restartHead (loopStart); // seamless wrap: old head becomes the fading tail
-            else if (main.pos >= static_cast<double> (main.src->length()))
-                restartHead (loopStart);
+            const bool forward = main.rate >= 0.0;
+
+            if (main.src == sample && loopLength > 0.0
+                && (forward ? main.pos >= loopStart + loopLength : main.pos <= loopStart))
+                restartHead (loopEntry()); // seamless wrap: old head becomes the fading tail
+            else if (main.pos >= static_cast<double> (main.src->length()) || main.pos < 0.0)
+                restartHead (loopEntry());
         }
 
         const double angle = (pan + 1.0) * quarterPi;
@@ -293,6 +301,28 @@ void Player::render (float* outL, float* outR, int start, int n) noexcept
             break;
         }
     }
+}
+
+double Player::loopEntry() const noexcept
+{
+    return reverse ? loopStart + loopLength - 1.0 : loopStart;
+}
+
+void Player::setReverse (bool shouldReverse) noexcept
+{
+    if (reverse == shouldReverse)
+        return;
+
+    reverse = shouldReverse;
+
+    // Turn around where we are, crossfaded.
+    if (main.running && main.src == sample)
+        restartHead (main.pos);
+}
+
+bool Player::isIdle() const noexcept
+{
+    return ! active || (gate <= 0.0 && gateTarget <= 0.0 && ! main.running && ! anyTailRunning());
 }
 
 double Player::loopPhase() const noexcept

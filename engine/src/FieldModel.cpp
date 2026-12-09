@@ -137,8 +137,118 @@ void FieldModel::clear()
     while (! players.empty())
         removePlayer (players.back().id);
 
+    zones.clear();
+
     while (! clocks.empty())
         removeClock (clocks.back().id);
+}
+
+std::optional<int> FieldModel::addZone (double x, double y, FxType type)
+{
+    int id = -1;
+    for (int slot = 0; slot < maxZones && id < 0; ++slot)
+        if (findZone (slot) == nullptr)
+            id = slot;
+
+    if (id < 0)
+        return std::nullopt;
+
+    ZoneObject z;
+    z.id = id;
+    z.x = std::clamp (x, 0.0, 1.0);
+    z.y = std::clamp (y, 0.0, 1.0);
+    z.type = type;
+    zones.push_back (z);
+    sync();
+    return id;
+}
+
+void FieldModel::removeZone (int id)
+{
+    zones.erase (std::remove_if (zones.begin(), zones.end(), [id] (const ZoneObject& z) { return z.id == id; }), zones.end());
+    sync();
+}
+
+void FieldModel::moveZone (int id, double x, double y)
+{
+    if (auto* z = findZoneMutable (id))
+    {
+        z->x = std::clamp (x, 0.0, 1.0);
+        z->y = std::clamp (y, 0.0, 1.0);
+        sync();
+    }
+}
+
+void FieldModel::setZoneRadius (int id, double radius)
+{
+    if (auto* z = findZoneMutable (id))
+    {
+        z->radius = std::clamp (radius, 0.04, 0.6);
+        sync();
+    }
+}
+
+void FieldModel::setZoneAmount (int id, double amount)
+{
+    if (auto* z = findZoneMutable (id))
+    {
+        z->amount = std::clamp (amount, 0.0, 1.0);
+        sync();
+    }
+}
+
+void FieldModel::setZoneType (int id, FxType type)
+{
+    if (auto* z = findZoneMutable (id))
+    {
+        z->type = type;
+        sync();
+    }
+}
+
+const FieldModel::ZoneObject* FieldModel::findZone (int id) const noexcept
+{
+    for (const auto& z : zones)
+        if (z.id == id)
+            return &z;
+    return nullptr;
+}
+
+FieldModel::ZoneObject* FieldModel::findZoneMutable (int id) noexcept
+{
+    return const_cast<ZoneObject*> (findZone (id));
+}
+
+double FieldModel::fxAmountFor (const PlayerObject& p, FxType type) const noexcept
+{
+    double best = 0.0;
+
+    for (const auto& z : zones)
+    {
+        if (z.type != type || z.radius <= 0.0)
+            continue;
+
+        const double d = std::hypot ((p.x - z.x) * aspect, p.y - z.y) / z.radius;
+        if (d >= 1.0)
+            continue;
+
+        // Reverse is a switch; everything else fades out softly toward the edge.
+        const double shape = type == FxType::reverse ? 1.0 : std::pow (1.0 - d, 0.6);
+        best = std::max (best, z.amount * shape);
+    }
+
+    return best;
+}
+
+void FieldModel::removePlayersUsingSample (int poolSlot)
+{
+    std::vector<int> ids;
+    for (const auto& p : players)
+        if (p.sampleSlot == poolSlot)
+            ids.push_back (p.id);
+
+    for (int id : ids)
+        removePlayer (id);
 }
 
 void FieldModel::movePlayer (int id, double x, double y)
@@ -350,6 +460,24 @@ void FieldModel::sync()
             send (c);
             p.sentPan = pan;
         }
+
+        for (int t = 0; t < fxCount; ++t)
+        {
+            const auto type = static_cast<FxType> (t);
+            const double amount = fxAmountFor (p, type);
+            auto& sent = p.sentFx[static_cast<std::size_t> (t)];
+
+            if (std::abs (amount - sent) > 0.004)
+            {
+                Command c;
+                c.type = CommandType::playerSetFx;
+                c.index = p.id;
+                c.a = t;
+                c.value = amount;
+                send (c);
+                sent = amount;
+            }
+        }
     }
 
     syncLinks();
@@ -503,6 +631,7 @@ FieldModel::RandomResult FieldModel::randomise (const std::vector<int>& poolSlot
     constexpr double minSpacing = 0.11; // in units of the field height
     bool havePrevious = false;
     double prevX = 0.0, prevY = 0.0;
+    std::vector<int> perClock (clockIds.size(), 0);
 
     auto freeSpot = [this] (double x, double y)
     {
@@ -516,13 +645,17 @@ FieldModel::RandomResult FieldModel::randomise (const std::vector<int>& poolSlot
 
     for (int i = 0; i < playerCount; ++i)
     {
-        const auto* k = findClock (clockIds.at (static_cast<std::size_t> (i) % clockIds.size()));
+        const auto clockIndex = static_cast<std::size_t> (i) % clockIds.size();
+        const auto* k = findClock (clockIds.at (clockIndex));
         double x = k->x, y = k->y;
         bool placed = false;
 
+        // A clock's first player always sits in its reach; later ones may align with the previous.
+        const bool mayAlign = havePrevious && perClock.at (clockIndex) > 0;
+
         for (int attempt = 0; attempt < 24 && ! placed; ++attempt)
         {
-            if (havePrevious && attempt < 12 && r.chance (0.5))
+            if (mayAlign && attempt < 12 && r.chance (0.5))
             {
                 const double d = r.range (0.12, 0.22);
                 const double sign = r.chance (0.5) ? 1.0 : -1.0;
@@ -563,7 +696,27 @@ FieldModel::RandomResult FieldModel::randomise (const std::vector<int>& poolSlot
             prevX = x;
             prevY = y;
             havePrevious = true;
+            ++perClock.at (clockIndex);
             ++result.players;
+        }
+    }
+
+    // Zones: none, one or two, placed over the players so they are heard.
+    const int zoneCount = pick ({ 0, 1, 2 }, { 0.35, 0.45, 0.2 });
+    for (int i = 0; i < zoneCount && ! players.empty(); ++i)
+    {
+        const auto& p = players.at (static_cast<std::size_t> (r.below (static_cast<int> (players.size()))));
+        const auto type = static_cast<FxType> (pick ({ 0, 1, 2, 3, 4, 5 }, { 0.22, 0.12, 0.14, 0.12, 0.22, 0.18 }));
+
+        // Centre a little off the player, so its marker stays visible; reach covers the player.
+        const double angle = r.range (0.0, 6.283185307179586);
+        const double offset = r.range (0.07, 0.12);
+
+        if (auto id = addZone (p.x + offset * std::cos (angle) / aspect, p.y + offset * std::sin (angle), type))
+        {
+            setZoneRadius (*id, offset + r.range (0.06, 0.18));
+            setZoneAmount (*id, r.range (0.5, 1.0));
+            ++result.zones;
         }
     }
 

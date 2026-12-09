@@ -14,6 +14,8 @@ MainComponent::MainComponent()
     formats.registerBasicFormats();
 
     addAndMakeVisible (fieldView);
+    addAndMakeVisible (shelf);
+    shelf.onRemove = [this] (int slot) { removeSample (slot); };
 
     for (auto* b : { &playButton, &clearButton, &randomButton, &audioButton })
         addAndMakeVisible (b);
@@ -179,22 +181,11 @@ bool MainComponent::isInterestedInFileDrag (const juce::StringArray& files)
     return false;
 }
 
-void MainComponent::filesDropped (const juce::StringArray& files, int x, int y)
+std::vector<int> MainComponent::loadFiles (const juce::StringArray& paths)
 {
-    const auto dropPoint = fieldView.getLocalPoint (this, juce::Point<int> (x, y)).toFloat();
-    placeFiles (files, fieldView.toField (dropPoint));
-}
+    std::vector<int> slots;
 
-void MainComponent::openFiles (const juce::StringArray& paths)
-{
-    placeFiles (paths, { 0.5, 0.5 });
-}
-
-void MainComponent::placeFiles (const juce::StringArray& files, juce::Point<double> pos)
-{
-    int placed = 0;
-
-    for (const auto& path : files)
+    for (const auto& path : paths)
     {
         const juce::File file (path);
 
@@ -208,17 +199,59 @@ void MainComponent::placeFiles (const juce::StringArray& files, juce::Point<doub
         for (const auto& f : candidates)
         {
             const int slot = loadIntoPool (f);
-            if (slot < 0)
-                continue;
-
-            // Spread several drops in a small spiral around the drop point.
-            const double angle = placed * 2.4;
-            const double r = placed == 0 ? 0.0 : 0.08 + 0.012 * placed;
-            field.addPlayer (pos.x + r * std::cos (angle) / field.getAspectRatio(), pos.y + r * std::sin (angle), slot);
-            ++placed;
+            if (slot >= 0)
+                slots.push_back (slot);
         }
     }
 
+    shelf.refresh();
+    return slots;
+}
+
+void MainComponent::filesDropped (const juce::StringArray& files, int x, int y)
+{
+    // On the shelf: park only. On the field: park and place.
+    if (shelf.getBounds().contains (x, y))
+    {
+        const auto slots = loadFiles (files);
+        showMessage (juce::String (slots.size()) + (slots.size() == 1 ? " sample" : " samples") + " on the shelf");
+        return;
+    }
+
+    const auto dropPoint = fieldView.getLocalPoint (this, juce::Point<int> (x, y)).toFloat();
+    placeFiles (files, fieldView.toField (dropPoint));
+}
+
+void MainComponent::openFiles (const juce::StringArray& paths)
+{
+    placeFiles (paths, { 0.5, 0.5 });
+}
+
+void MainComponent::placeFiles (const juce::StringArray& files, juce::Point<double> pos)
+{
+    const auto slots = loadFiles (files);
+    int placed = 0;
+
+    for (int slot : slots)
+    {
+        // Spread several drops in a small spiral around the drop point.
+        const double angle = placed * 2.4;
+        const double r = placed == 0 ? 0.0 : 0.08 + 0.012 * placed;
+        field.addPlayer (pos.x + r * std::cos (angle) / field.getAspectRatio(), pos.y + r * std::sin (angle), slot);
+        ++placed;
+    }
+
+    fieldView.repaint();
+}
+
+void MainComponent::removeSample (int slot)
+{
+    field.removePlayersUsingSample (slot);
+    field.setPoolSlot (slot, nullptr);
+
+    // Freed once the engine has applied every command up to the removal.
+    pool.remove (slot, engine.postedCommands() + field.pendingCommands());
+    shelf.refresh();
     fieldView.repaint();
 }
 
@@ -232,7 +265,7 @@ void MainComponent::randomiseField()
 
     if (slots.empty())
     {
-        showMessage ("Drop some samples first, then press RND");
+        showMessage ("Put some samples on the shelf first, then press RND");
         return;
     }
 
@@ -240,7 +273,8 @@ void MainComponent::randomiseField()
     tempoSlider.setValue (result.tempo, juce::dontSendNotification);
     loopSlider.setValue (result.loopMaxSeconds, juce::dontSendNotification);
     showMessage ("New field: " + juce::String (result.players) + " players, " + juce::String (result.clocks)
-                 + (result.clocks == 1 ? " clock, " : " clocks, ") + juce::String (field.getLinks().size()) + " links");
+                 + (result.clocks == 1 ? " clock, " : " clocks, ") + juce::String (result.zones)
+                 + (result.zones == 1 ? " zone, " : " zones, ") + juce::String (field.getLinks().size()) + " links");
     fieldView.repaint();
 }
 
@@ -280,6 +314,7 @@ void MainComponent::applyTheme (int index)
     const auto& t = allThemes()[static_cast<std::size_t> (themeIndex)];
     fieldView.setTheme (t);
     tapeDeck.setTheme (t);
+    shelf.setTheme (t);
 
     auto& lf = getLookAndFeel();
     lf.setColour (juce::ResizableWindow::backgroundColourId, t.background);
@@ -383,5 +418,6 @@ void MainComponent::resized()
     placeSlider (loopLabel, loopSlider);
     placeSlider (volumeLabel, volumeSlider);
 
+    shelf.setBounds (area.removeFromLeft (SampleShelf::preferredWidth));
     fieldView.setBounds (area);
 }
