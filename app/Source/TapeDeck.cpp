@@ -93,17 +93,19 @@ void TapeDeck::showKeepMenu()
     juce::Component::SafePointer<TapeDeck> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&keepButton), [safe] (int seconds)
     {
-        if (safe == nullptr || seconds <= 0)
-            return;
-
-        const auto file = newFile ("keep");
-        const double length = juce::jmin (static_cast<double> (seconds), safe->recorder.retroAvailableSeconds());
-        const bool ok = safe->recorder.saveRetro (file.getFullPathName().toStdString(), length);
-
-        if (safe->onMessage)
-            safe->onMessage (ok ? "Kept " + formatTime (length) + " in " + file.getFileName()
-                                : juce::String ("Nothing to keep yet"));
+        if (safe != nullptr && seconds > 0)
+            safe->keepLast (seconds);
     });
+}
+
+void TapeDeck::keepLast (double seconds)
+{
+    const auto file = newFile ("keep");
+    const double length = juce::jmin (seconds, recorder.retroAvailableSeconds());
+    const bool ok = length >= 1.0 && recorder.saveRetro (file.getFullPathName().toStdString(), length);
+
+    if (onMessage)
+        onMessage (ok ? "Kept " + formatTime (length) + " in " + file.getFileName() : juce::String ("Nothing to keep yet"));
 }
 
 void TapeDeck::timerCallback()

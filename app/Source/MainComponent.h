@@ -1,6 +1,8 @@
 #pragma once
 
 #include "FieldView.h"
+#include "LinkSync.h"
+#include "MidiSync.h"
 #include "SampleShelf.h"
 #include "Session.h"
 #include "SnapshotBar.h"
@@ -43,6 +45,7 @@ public:
     void openFiles (const juce::StringArray& paths);
 
     bool keyPressed (const juce::KeyPress& key) override;
+    void mouseUp (const juce::MouseEvent& e) override;
 
     /** Writes the "last session" file and removes the crash autosave. Call on quit. */
     void saveOnQuit();
@@ -88,6 +91,14 @@ private:
     static juce::File autosaveFile() { return appDataFolder().getChildFile ("autosave.f13ld"); }
     static juce::File lastSessionFile() { return appDataFolder().getChildFile ("last session.f13ld"); }
 
+    // MIDI and sync (MainMidi.cpp) ------------------------------------------------
+    class LearnOverlay;
+    std::vector<std::pair<juce::String, juce::Rectangle<int>>> learnTargets() const;
+    void setLearnMode (bool on);
+    void handleMidiControl (const juce::String& target, float value, bool press);
+    void showMidiMenu();
+    void updateSyncState();
+
     /** Loads a file (or a region of it, in seconds) into the pool. Returns the slot or -1. */
     int loadIntoPool (const juce::File& file, double sliceStart, double sliceEnd);
 
@@ -109,8 +120,14 @@ private:
 
     SnapshotBar snapshotBar;
 
+    MidiSync midi;
+    LinkSync link;
+    std::unique_ptr<LearnOverlay> learnOverlay;
+    bool learnMode = false;
+    double outputLatencySeconds = 0.0;
+
     juce::TextButton playButton { "ON" }, clearButton { "CLR" }, randomButton { "RND" }, audioButton { "AUDIO" },
-                     saveButton { "SAVE" }, loadButton { "LOAD" };
+                     saveButton { "SAVE" }, loadButton { "LOAD" }, midiButton { "MIDI" }, linkButton { "LINK" };
     juce::ComboBox themeBox;
     juce::Slider tempoSlider, loopSlider, volumeSlider;
     juce::Label tempoLabel, loopLabel, volumeLabel, statusLabel;

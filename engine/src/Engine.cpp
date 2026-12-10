@@ -261,6 +261,13 @@ void Engine::renderSegment (int start, int n) noexcept
             players[i].render (bufferL (i), bufferR (i), start, n);
 }
 
+void Engine::setExternalTransport (double beatAtBlockStart, double newBpm) noexcept
+{
+    externalPending = true;
+    externalBeat = beatAtBlockStart;
+    externalBpm = newBpm;
+}
+
 void Engine::process (float* outL, float* outR, int numSamples) noexcept
 {
     if (numSamples <= 0)
@@ -273,6 +280,18 @@ void Engine::process (float* outL, float* outR, int numSamples) noexcept
     {
         applyCommand (c);
         ++applied;
+    }
+
+    if (externalPending)
+    {
+        externalPending = false;
+        bpm = std::clamp (externalBpm, 20.0, 400.0);
+
+        // Follow the external phase, but never step back by a hair: a tiny
+        // backward correction would fire the same ticks again.
+        const double diff = externalBeat - beat;
+        if (diff > 0.0 || diff < -0.05)
+            beat = externalBeat;
     }
 
     float peak = 0.0f;
@@ -291,6 +310,7 @@ void Engine::process (float* outL, float* outR, int numSamples) noexcept
     masterPeakValue.store (peak, std::memory_order_relaxed);
     beatPos.store (beat, std::memory_order_relaxed);
     playingFlag.store (playing, std::memory_order_relaxed);
+    tempoValue.store (bpm, std::memory_order_relaxed);
 
     // Published last: after this, the message thread may free samples that
     // were removed before these commands.

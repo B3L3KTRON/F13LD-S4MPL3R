@@ -14,13 +14,21 @@ target_sources (F13LD_S4MPL3R PRIVATE
     Source/SampleShelf.cpp
     Source/Session.cpp
     Source/SnapshotBar.cpp
-    Source/MainSession.cpp)
+    Source/MainSession.cpp
+    Source/MainMidi.cpp
+    Source/MidiSync.cpp
+    Source/LinkSync.cpp)
 
 target_compile_definitions (F13LD_S4MPL3R PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:F13LD_S4MPL3R,JUCE_PRODUCT_NAME>"
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:F13LD_S4MPL3R,JUCE_VERSION>")
+
+if (F13LD_WITH_LINK)
+    target_link_libraries (F13LD_S4MPL3R PRIVATE Ableton::Link)
+    target_compile_definitions (F13LD_S4MPL3R PRIVATE F13LD_HAS_LINK=1)
+endif()
 
 target_link_libraries (F13LD_S4MPL3R
     PRIVATE

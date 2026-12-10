@@ -63,6 +63,14 @@ public:
     /** Renders one block of any size. Output buffers are overwritten. */
     void process (float* outL, float* outR, int numSamples) noexcept;
 
+    /** Audio thread only, right before process(): follow an external clock
+        (Ableton Link, MIDI clock) for this block. Small backward corrections
+        are ignored, so nothing triggers twice. */
+    void setExternalTransport (double beatAtBlockStart, double bpm) noexcept;
+
+    /** Current tempo of the engine (follows an external clock when one is set). */
+    double currentTempo() const noexcept { return tempoValue.load (std::memory_order_relaxed); }
+
     /** Effect amount a player currently has (smoothed), for the UI. */
     float playerFx (int index, FxType type) const noexcept;
 
@@ -122,6 +130,9 @@ private:
     std::atomic<float> masterPeakValue { 0.0f };
     std::atomic<double> beatPos { 0.0 };
     std::atomic<bool> playingFlag { false };
+    std::atomic<double> tempoValue { 120.0 };
+    bool externalPending = false;
+    double externalBeat = 0.0, externalBpm = 120.0;
 };
 
 } // namespace f13ld

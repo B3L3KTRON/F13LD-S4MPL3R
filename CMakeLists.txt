@@ -15,6 +15,7 @@ set (CMAKE_CXX_EXTENSIONS OFF)
 
 option (F13LD_BUILD_APP   "Build the JUCE application" ON)
 option (F13LD_BUILD_TESTS "Build the engine tests and tools" ON)
+option (F13LD_WITH_LINK   "Build with Ableton Link (GPLv2+ or Ableton's proprietary license)" ON)
 
 # --- Engine: plain C++20, no JUCE, testable anywhere ---------------------------
 add_library (f13ld_engine STATIC
@@ -62,6 +63,17 @@ if (F13LD_BUILD_APP)
         GIT_SHALLOW    ON)
 
     FetchContent_MakeAvailable (JUCE)
+
+    if (F13LD_WITH_LINK)
+        FetchContent_Declare (AbletonLink
+            GIT_REPOSITORY https://github.com/Ableton/link.git
+            GIT_TAG        Link-4.1.1
+            GIT_SHALLOW    ON
+            GIT_SUBMODULES modules/asio-standalone)
+        FetchContent_Populate (AbletonLink)
+        include (${abletonlink_SOURCE_DIR}/AbletonLinkConfig.cmake)
+        set (CMAKE_CXX_STANDARD 20) # Link's config sets 17 for everything after it
+    endif()
 
     add_subdirectory (app)
 endif()

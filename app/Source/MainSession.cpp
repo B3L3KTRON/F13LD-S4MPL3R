@@ -400,6 +400,12 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         return true;
     }
 
+    if (key == juce::KeyPress::escapeKey && learnMode)
+    {
+        setLearnMode (false);
+        return true;
+    }
+
     if (key == juce::KeyPress::spaceKey)
     {
         playButton.triggerClick();

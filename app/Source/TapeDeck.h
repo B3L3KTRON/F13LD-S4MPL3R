@@ -36,9 +36,14 @@ public:
     void resized() override;
     void mouseUp (const juce::MouseEvent& e) override;
 
+    /** For MIDI control. */
+    void toggleRecording();
+    void keepLast (double seconds);
+    juce::Rectangle<int> recBounds() const { return recButton.getBounds(); }
+    juce::Rectangle<int> keepBounds() const { return keepButton.getBounds(); }
+
 private:
     void timerCallback() override;
-    void toggleRecording();
     void showKeepMenu();
     void drawCassette (juce::Graphics& g, juce::Rectangle<float> r);
     void drawReel (juce::Graphics& g, juce::Point<float> centre, float hubRadius, float packRadius, float angle);

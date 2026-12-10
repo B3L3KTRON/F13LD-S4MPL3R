@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "LearnOverlay.h"
 
 #include <cmath>
 
@@ -21,8 +22,44 @@ MainComponent::MainComponent()
         removeSample (slot);
     };
 
-    for (auto* b : { &playButton, &clearButton, &randomButton, &audioButton, &saveButton, &loadButton })
+    for (auto* b : { &playButton, &clearButton, &randomButton, &audioButton, &saveButton, &loadButton, &midiButton, &linkButton })
         addAndMakeVisible (b);
+
+    // MIDI: click = learn mode, right-click (or Cmd-click) = devices, clock, templates
+    midiButton.setTooltip ("Click: MIDI learn. Right-click: MIDI clock, devices, mapping templates");
+    midiButton.onClick = [this]
+    {
+        if (juce::ModifierKeys::currentModifiers.isPopupMenu() || juce::ModifierKeys::currentModifiers.isCommandDown())
+            showMidiMenu();
+        else
+            setLearnMode (! learnMode);
+    };
+    midiButton.addMouseListener (this, false);
+    midi.onControl = [this] (const juce::String& t, float v, bool press) { handleMidiControl (t, v, press); };
+    midi.onLearned = [this] (const juce::String& t, const MidiSync::Source& src)
+    {
+        showMessage (src.describe() + " -> " + t);
+        if (learnOverlay != nullptr)
+            learnOverlay->repaint();
+    };
+    midi.onClockStartStop = [this] (bool start)
+    {
+        if (start != playing)
+            playButton.triggerClick();
+    };
+
+    linkButton.setClickingTogglesState (false);
+    linkButton.setEnabled (LinkSync::isAvailable());
+    linkButton.setTooltip (LinkSync::isAvailable() ? "Ableton Link: share tempo and phase with other apps on the network"
+                                                   : "This build has no Ableton Link");
+    linkButton.onClick = [this]
+    {
+        link.setEnabled (! link.isEnabled());
+        if (link.isEnabled())
+            link.requestTempo (tempoSlider.getValue());
+        showMessage (link.isEnabled() ? "Ableton Link on" : "Ableton Link off");
+        updateSyncState();
+    };
 
     saveButton.setTooltip ("Save the session (Cmd+S, Shift for Save As)");
     loadButton.setTooltip ("Open a session (Cmd+O)");
@@ -69,7 +106,12 @@ MainComponent::MainComponent()
     setupSlider (tempoSlider, tempoLabel, "Tempo");
     tempoSlider.setRange (60.0, 180.0, 0.1);
     tempoSlider.setTextValueSuffix (" BPM");
-    tempoSlider.onValueChange = [this] { field.setTempo (tempoSlider.getValue()); };
+    tempoSlider.onValueChange = [this]
+    {
+        field.setTempo (tempoSlider.getValue());
+        if (link.isEnabled())
+            link.requestTempo (tempoSlider.getValue());
+    };
     tempoSlider.setValue (120.0);
 
     setupSlider (loopSlider, loopLabel, "Loop max");
@@ -136,6 +178,9 @@ void MainComponent::prepareToPlay (int samplesPerBlockExpected, double sampleRat
     scratchR.assign (size, 0.0f);
     engine.prepare (sampleRate, samplesPerBlockExpected);
     recorder.prepare (sampleRate);
+
+    if (auto* device = deviceManager.getCurrentAudioDevice())
+        outputLatencySeconds = (device->getOutputLatencyInSamples() + samplesPerBlockExpected) / sampleRate;
 }
 
 void MainComponent::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
@@ -149,6 +194,11 @@ void MainComponent::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
         info.clearActiveBufferRegion();
         return;
     }
+
+    // External clock for this callback: Ableton Link first, then MIDI clock in.
+    double extBeat = 0.0, extBpm = 120.0;
+    if (link.transportForBlock (outputLatencySeconds, extBeat, extBpm) || midi.clockInTransport (extBeat, extBpm))
+        engine.setExternalTransport (extBeat, extBpm);
 
     // Hosts may ask for more than they announced: render in chunks.
     for (int done = 0; done < info.numSamples;)
@@ -169,6 +219,8 @@ void MainComponent::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
 
         done += n;
     }
+
+    midi.publishTransport (engine.beatPosition(), engine.currentTempo(), engine.isPlaying());
 }
 
 void MainComponent::releaseResources() {}
@@ -216,6 +268,13 @@ int MainComponent::loadIntoPool (const juce::File& file, double sliceStart, doub
         field.setPoolSlot (slot, pool.get (slot));
 
     return slot;
+}
+
+void MainComponent::mouseUp (const juce::MouseEvent& e)
+{
+    // Right-click on the MIDI button opens its menu.
+    if (e.eventComponent == &midiButton && e.mods.isPopupMenu())
+        showMidiMenu();
 }
 
 bool MainComponent::isInterestedInFileDrag (const juce::StringArray& files)
@@ -358,6 +417,7 @@ void MainComponent::showMessage (const juce::String& text)
 void MainComponent::timerCallback()
 {
     advanceMorph();
+    updateSyncState();
 
     if (++autosaveCountdown >= 30 * 30) // every 30 s
     {
@@ -480,6 +540,10 @@ void MainComponent::resized()
     saveButton.setBounds (top.removeFromLeft (60));
     top.removeFromLeft (8);
     loadButton.setBounds (top.removeFromLeft (60));
+    top.removeFromLeft (16);
+    midiButton.setBounds (top.removeFromLeft (60));
+    top.removeFromLeft (8);
+    linkButton.setBounds (top.removeFromLeft (72));
     themeBox.setBounds (top.removeFromRight (180));
     top.removeFromRight (12);
     statusLabel.setBounds (top);
@@ -505,4 +569,7 @@ void MainComponent::resized()
 
     shelf.setBounds (area.removeFromLeft (SampleShelf::preferredWidth));
     fieldView.setBounds (area);
+
+    if (learnOverlay != nullptr)
+        learnOverlay->setBounds (getLocalBounds());
 }

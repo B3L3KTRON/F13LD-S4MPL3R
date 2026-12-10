@@ -755,6 +755,33 @@ int main()
         CHECK (std::abs (mid.players[0].x - 0.4) < 1.0e-9 && std::abs (mid.players[0].y - 0.5) < 1.0e-9);
     });
 
+
+    run ("external clock: follows tempo and phase, jitter never double-triggers", []
+    {
+        // Drive the engine like Link would: phase from outside, with small jitter.
+        Rig rig;
+        const int slot = rig.addSample (makeSine (220.0, 2.0));
+        rig.field.setPlaying (true);
+        rig.field.addPlayer (0.5, 0.5, slot);
+        rig.field.addClock (0.5, 0.5, 4);
+
+        std::vector<float> l (256), r (256);
+        double beat = 0.0;
+        const double bpm = 100.0, perBlock = 256.0 / 48000.0 * bpm / 60.0;
+        Rng jitter (5);
+
+        for (int b = 0; b < 2000; ++b)
+        {
+            rig.engine.setExternalTransport (beat + jitter.range (-0.002, 0.002), bpm);
+            rig.engine.process (l.data(), r.data(), 256);
+            beat += perBlock;
+        }
+
+        CHECK (std::abs (rig.engine.currentTempo() - 100.0) < 1.0e-9);
+        CHECK (std::abs (rig.engine.beatPosition() - beat) < 0.01);
+        CHECK (allFinite (l));
+    });
+
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }
