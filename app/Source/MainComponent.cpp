@@ -15,10 +15,28 @@ MainComponent::MainComponent()
 
     addAndMakeVisible (fieldView);
     addAndMakeVisible (shelf);
-    shelf.onRemove = [this] (int slot) { removeSample (slot); };
+    shelf.onRemove = [this] (int slot)
+    {
+        pushUndo();
+        removeSample (slot);
+    };
 
-    for (auto* b : { &playButton, &clearButton, &randomButton, &audioButton })
+    for (auto* b : { &playButton, &clearButton, &randomButton, &audioButton, &saveButton, &loadButton })
         addAndMakeVisible (b);
+
+    saveButton.setTooltip ("Save the session (Cmd+S, Shift for Save As)");
+    loadButton.setTooltip ("Open a session (Cmd+O)");
+    saveButton.onClick = [this] { saveSession (juce::ModifierKeys::currentModifiers.isShiftDown()); };
+    loadButton.onClick = [this] { openSessionDialog(); };
+
+    // Every edit in the field can be undone (Cmd+Z / Cmd+Shift+Z).
+    fieldView.onBeforeEdit = [this] { pushUndo(); };
+    fieldView.onBeforeContinuousEdit = [this] { pushUndo (true); };
+
+    addAndMakeVisible (snapshotBar);
+    snapshotBar.onStore = [this] (int slot) { storeSnapshot (slot); };
+    snapshotBar.onRecall = [this] (int slot) { recallSnapshot (slot); };
+    snapshotBar.onClear = [this] (int slot) { clearSnapshot (slot); };
 
     randomButton.setTooltip ("A new field from your samples: clocks, players, links, tempo");
     randomButton.onClick = [this] { randomiseField(); };
@@ -36,6 +54,7 @@ MainComponent::MainComponent()
 
     clearButton.onClick = [this]
     {
+        pushUndo();
         field.clear();
         fieldView.repaint();
     };
@@ -74,9 +93,21 @@ MainComponent::MainComponent()
 
     themeBox.setSelectedItemIndex (themeIndex, juce::sendNotificationSync);
 
-    setSize (1180, 760);
+    setSize (1320, 800);
     setAudioChannels (0, 2);
+    setWantsKeyboardFocus (true);
     startTimerHz (30);
+
+    // After the window is up: offer to restore a field if the last run crashed.
+    juce::Component::SafePointer<MainComponent> safe (this);
+    juce::MessageManager::callAsync ([safe]
+    {
+        if (safe != nullptr)
+        {
+            safe->grabKeyboardFocus();
+            safe->offerCrashRestore();
+        }
+    });
 }
 
 MainComponent::~MainComponent()
@@ -88,7 +119,7 @@ MainComponent::~MainComponent()
 void MainComponent::setupSlider (juce::Slider& s, juce::Label& l, const juce::String& name)
 {
     s.setSliderStyle (juce::Slider::LinearHorizontal);
-    s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 78, 20);
+    s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 70, 20);
     addAndMakeVisible (s);
 
     l.setText (name, juce::dontSendNotification);
@@ -145,25 +176,40 @@ void MainComponent::releaseResources() {}
 //==============================================================================
 int MainComponent::loadIntoPool (const juce::File& file)
 {
+    return loadIntoPool (file, 0.0, 0.0);
+}
+
+int MainComponent::loadIntoPool (const juce::File& file, double sliceStart, double sliceEnd)
+{
     std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
 
     if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
         return -1;
 
-    const auto frames = static_cast<int> (juce::jmin<juce::int64> (reader->lengthInSamples,
-                                                                    static_cast<juce::int64> (reader->sampleRate * maxSampleSeconds)));
+    const bool isSlice = sliceEnd > sliceStart;
+    const auto first = isSlice ? static_cast<juce::int64> (sliceStart * reader->sampleRate) : 0;
+    const auto last = isSlice ? juce::jmin (reader->lengthInSamples, static_cast<juce::int64> (sliceEnd * reader->sampleRate))
+                              : reader->lengthInSamples;
+    const auto frames = static_cast<int> (juce::jmin<juce::int64> (last - first,
+                                                                   static_cast<juce::int64> (reader->sampleRate * maxSampleSeconds)));
+    if (frames <= 0)
+        return -1;
+
     const int channels = juce::jmin (2, static_cast<int> (reader->numChannels));
 
     juce::AudioBuffer<float> buffer (channels, frames);
-    reader->read (&buffer, 0, frames, 0, true, channels > 1);
+    reader->read (&buffer, 0, frames, first, true, channels > 1);
 
     std::vector<float> left (buffer.getReadPointer (0), buffer.getReadPointer (0) + frames);
     std::vector<float> right;
     if (channels > 1)
         right.assign (buffer.getReadPointer (1), buffer.getReadPointer (1) + frames);
 
-    auto data = f13ld::SampleData::fromChannels (std::move (left), std::move (right), reader->sampleRate,
-                                                 file.getFileNameWithoutExtension().toStdString());
+    auto name = file.getFileNameWithoutExtension();
+    auto data = std::make_shared<f13ld::SampleData> (*f13ld::SampleData::fromChannels (
+        std::move (left), std::move (right), reader->sampleRate, name.toStdString(), file.getFullPathName().toStdString()));
+    data->sliceStart = isSlice ? sliceStart : 0.0;
+    data->sliceEnd = isSlice ? sliceEnd : 0.0;
 
     const int slot = pool.add (data);
     if (slot >= 0)
@@ -174,6 +220,10 @@ int MainComponent::loadIntoPool (const juce::File& file)
 
 bool MainComponent::isInterestedInFileDrag (const juce::StringArray& files)
 {
+    for (const auto& f : files)
+        if (juce::File (f).hasFileExtension (SessionData::fileExtension))
+            return true;
+
     for (const auto& f : files)
         if (formats.findFormatForFileExtension (juce::File (f).getFileExtension()) != nullptr)
             return true;
@@ -210,6 +260,16 @@ std::vector<int> MainComponent::loadFiles (const juce::StringArray& paths)
 
 void MainComponent::filesDropped (const juce::StringArray& files, int x, int y)
 {
+    for (const auto& f : files)
+        if (juce::File (f).hasFileExtension (SessionData::fileExtension))
+        {
+            if (readSession (juce::File (f)))
+                currentSessionFile = juce::File (f);
+            return;
+        }
+
+    pushUndo();
+
     // On the shelf: park only. On the field: park and place.
     if (shelf.getBounds().contains (x, y))
     {
@@ -224,6 +284,14 @@ void MainComponent::filesDropped (const juce::StringArray& files, int x, int y)
 
 void MainComponent::openFiles (const juce::StringArray& paths)
 {
+    for (const auto& f : paths)
+        if (juce::File (f).hasFileExtension (SessionData::fileExtension))
+        {
+            if (readSession (juce::File (f)))
+                currentSessionFile = juce::File (f);
+            return;
+        }
+
     placeFiles (paths, { 0.5, 0.5 });
 }
 
@@ -269,6 +337,7 @@ void MainComponent::randomiseField()
         return;
     }
 
+    pushUndo();
     const auto result = field.randomise (slots);
     tempoSlider.setValue (result.tempo, juce::dontSendNotification);
     loopSlider.setValue (result.loopMaxSeconds, juce::dontSendNotification);
@@ -288,6 +357,14 @@ void MainComponent::showMessage (const juce::String& text)
 
 void MainComponent::timerCallback()
 {
+    advanceMorph();
+
+    if (++autosaveCountdown >= 30 * 30) // every 30 s
+    {
+        autosaveCountdown = 0;
+        autosaveIfChanged();
+    }
+
     field.flush();
     pool.collectGarbage (engine.processedCommands());
 
@@ -316,6 +393,7 @@ void MainComponent::applyTheme (int index)
     fieldView.setTheme (t);
     tapeDeck.setTheme (t);
     shelf.setTheme (t);
+    snapshotBar.setTheme (t);
 
     auto& lf = getLookAndFeel();
     lf.setColour (juce::ResizableWindow::backgroundColourId, t.background);
@@ -398,20 +476,26 @@ void MainComponent::resized()
     randomButton.setBounds (top.removeFromLeft (64));
     top.removeFromLeft (8);
     audioButton.setBounds (top.removeFromLeft (72));
+    top.removeFromLeft (16);
+    saveButton.setBounds (top.removeFromLeft (60));
+    top.removeFromLeft (8);
+    loadButton.setBounds (top.removeFromLeft (60));
     themeBox.setBounds (top.removeFromRight (180));
     top.removeFromRight (12);
     statusLabel.setBounds (top);
 
     auto bottom = area.removeFromBottom (bottomBarHeight).reduced (16, 10);
     tapeDeck.setBounds (bottom.removeFromRight (250));
-    bottom.removeFromRight (24);
+    bottom.removeFromRight (20);
+    snapshotBar.setBounds (bottom.removeFromRight (8 * 26).withSizeKeepingCentre (8 * 26, 40));
+    bottom.removeFromRight (20);
     bottom = bottom.withSizeKeepingCentre (bottom.getWidth(), 36);
     const int column = bottom.getWidth() / 3;
 
     auto placeSlider = [&bottom, column] (juce::Label& l, juce::Slider& s)
     {
         auto cell = bottom.removeFromLeft (column).reduced (6, 0);
-        l.setBounds (cell.removeFromLeft (70));
+        l.setBounds (cell.removeFromLeft (62));
         s.setBounds (cell);
     };
 

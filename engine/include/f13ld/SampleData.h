@@ -17,13 +17,16 @@ struct SampleData
     std::vector<float> right;
     double sampleRate = 48000.0;
     std::string name;
+    std::string path;      // source file, for sessions
+    double sliceStart = 0.0, sliceEnd = 0.0; // seconds in the source file when this is a slice
 
     std::size_t length() const noexcept { return left.size(); }
     double durationSeconds() const noexcept { return sampleRate > 0.0 ? static_cast<double> (length()) / sampleRate : 0.0; }
 
     /** Builds stereo data from mono or stereo input. */
     static std::shared_ptr<const SampleData> fromChannels (std::vector<float> l, std::vector<float> r,
-                                                           double sampleRate, std::string name);
+                                                           double sampleRate, std::string name,
+                                                           std::string path = {});
 };
 
 using SampleRef = std::shared_ptr<const SampleData>;

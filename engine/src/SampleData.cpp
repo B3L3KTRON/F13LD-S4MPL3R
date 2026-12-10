@@ -6,7 +6,8 @@ namespace f13ld
 {
 
 std::shared_ptr<const SampleData> SampleData::fromChannels (std::vector<float> l, std::vector<float> r,
-                                                            double rate, std::string sampleName)
+                                                            double rate, std::string sampleName,
+                                                            std::string sourcePath)
 {
     auto data = std::make_shared<SampleData>();
 
@@ -21,6 +22,7 @@ std::shared_ptr<const SampleData> SampleData::fromChannels (std::vector<float> l
     data->right = std::move (r);
     data->sampleRate = rate > 0.0 ? rate : 48000.0;
     data->name = std::move (sampleName);
+    data->path = std::move (sourcePath);
     return data;
 }
 

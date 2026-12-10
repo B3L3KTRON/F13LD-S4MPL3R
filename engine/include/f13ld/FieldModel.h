@@ -109,6 +109,32 @@ public:
 
     explicit FieldModel (Engine& engine, std::uint64_t sessionSeed = 1);
 
+    /** Everything that makes up a field, without engine bookkeeping.
+        Used for undo, snapshots, morphing and session files. */
+    struct State
+    {
+        std::vector<PlayerObject> players;
+        std::vector<ClockObject> clocks;
+        std::vector<ZoneObject> zones;
+        std::vector<SweepObject> sweeps;
+        double tempo = 120.0;
+        double loopMaxSeconds = 1.0;
+    };
+
+    State capture() const;
+
+    /** Brings the field to `target` by changing only what differs: objects
+        with the same ID are moved and re-set, others added or removed.
+        Nothing that stays the same is retriggered. */
+    void applyState (const State& target);
+
+    /** Positions and sizes between a and b (t = 0..1) for objects in both;
+        the result holds b's objects and settings. */
+    static State interpolate (const State& a, const State& b, double t);
+
+    /** True if two states describe the same field. */
+    static bool sameField (const State& a, const State& b);
+
     /** Clears the field and builds a new one from the given pool slots:
         clocks, players, alignments that form links, tempo and loop length. */
     RandomResult randomise (const std::vector<int>& poolSlots);
@@ -172,6 +198,8 @@ public:
         command (so a player never asks for a slot the engine has not seen). */
     void setPoolSlot (int slot, const SampleData* sample);
     void setPlayerSpeed (int id, double speed);
+    void setPlayerGain (int id, double gain);
+    void setPlayerSample (int id, int poolSlot);
     void setPlayerChangeProbability (int id, double probability);
 
     void setPlaying (bool shouldPlay);
@@ -215,6 +243,9 @@ private:
     void syncSweeps();
     ClockObject* findClockMutable (int id) noexcept;
     int freePlayerSlot() const noexcept;
+    std::optional<int> addPlayerWithId (int id, const PlayerObject& p);
+    std::optional<int> addClockWithId (int id, const ClockObject& k);
+    std::optional<int> addSweepWithId (int id, const SweepObject& sw);
     int freeClockSlot() const noexcept;
     void send (const Command& c);
     void syncLinks();

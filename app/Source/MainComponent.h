@@ -2,6 +2,8 @@
 
 #include "FieldView.h"
 #include "SampleShelf.h"
+#include "Session.h"
+#include "SnapshotBar.h"
 #include "TapeDeck.h"
 #include "Theme.h"
 
@@ -36,8 +38,14 @@ public:
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
     void filesDropped (const juce::StringArray& files, int x, int y) override;
 
-    /** Opens files or folders from the command line or Finder, around the field centre. */
+    /** Opens files or folders from the command line or Finder, around the field centre.
+        A session file (.f13ld) is loaded as a session. */
     void openFiles (const juce::StringArray& paths);
+
+    bool keyPressed (const juce::KeyPress& key) override;
+
+    /** Writes the "last session" file and removes the crash autosave. Call on quit. */
+    void saveOnQuit();
 
 private:
     void timerCallback() override;
@@ -56,6 +64,33 @@ private:
     void showAudioSettings();
     void setupSlider (juce::Slider& s, juce::Label& l, const juce::String& name);
 
+    // Sessions, undo, snapshots (MainSession.cpp) ------------------------------
+    void pushUndo (bool coalesce = false);
+    void undo();
+    void redo();
+    void afterFieldChange();   // sliders and views follow the field after undo, recall, load
+
+    void storeSnapshot (int slot);
+    void recallSnapshot (int slot);
+    void clearSnapshot (int slot);
+    void advanceMorph();
+
+    SessionData buildSession() const;
+    bool applySession (const SessionData& session, const juce::File& sessionFile);
+    bool writeSession (const juce::File& file);
+    bool readSession (const juce::File& file);
+    void saveSession (bool askForFile);
+    void openSessionDialog();
+    void autosaveIfChanged();
+    void offerCrashRestore();
+
+    static juce::File appDataFolder();
+    static juce::File autosaveFile() { return appDataFolder().getChildFile ("autosave.f13ld"); }
+    static juce::File lastSessionFile() { return appDataFolder().getChildFile ("last session.f13ld"); }
+
+    /** Loads a file (or a region of it, in seconds) into the pool. Returns the slot or -1. */
+    int loadIntoPool (const juce::File& file, double sliceStart, double sliceEnd);
+
     f13ld::Engine engine;
     f13ld::SamplePool pool;
     f13ld::FieldModel field { engine, static_cast<std::uint64_t> (juce::Time::currentTimeMillis()) };
@@ -72,7 +107,10 @@ private:
     TapeDeck tapeDeck { recorder };
     juce::TooltipWindow tooltips { this, 600 };
 
-    juce::TextButton playButton { "ON" }, clearButton { "CLR" }, randomButton { "RND" }, audioButton { "AUDIO" };
+    SnapshotBar snapshotBar;
+
+    juce::TextButton playButton { "ON" }, clearButton { "CLR" }, randomButton { "RND" }, audioButton { "AUDIO" },
+                     saveButton { "SAVE" }, loadButton { "LOAD" };
     juce::ComboBox themeBox;
     juce::Slider tempoSlider, loopSlider, volumeSlider;
     juce::Label tempoLabel, loopLabel, volumeLabel, statusLabel;
@@ -82,6 +120,20 @@ private:
 
     int themeIndex = 1;
     bool playing = false;
+
+    std::vector<f13ld::FieldModel::State> undoStack, redoStack;
+    juce::int64 lastCoalescedEdit = 0;
+    static constexpr std::size_t maxUndo = 200;
+
+    std::array<std::optional<f13ld::FieldModel::State>, SnapshotBar::slots> snapshots;
+    f13ld::FieldModel::State morphFrom, morphTo;
+    juce::int64 morphStart = 0;
+    bool morphing = false;
+
+    juce::File currentSessionFile;
+    std::optional<f13ld::FieldModel::State> lastAutosaved;
+    int autosaveCountdown = 0;
+    std::unique_ptr<juce::FileChooser> chooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

@@ -563,6 +563,9 @@ void FieldView::mouseDown (const juce::MouseEvent& e)
     dragging = hit;
     stepDragged = false;
 
+    if (hit.kind != Hit::Kind::none && onBeforeEdit)
+        onBeforeEdit();
+
     if (hit.kind == Hit::Kind::stepDot)
         if (const auto* k = field.findClock (hit.id))
         {
@@ -674,6 +677,7 @@ void FieldView::mouseDoubleClick (const juce::MouseEvent& e)
 {
     if (hitAt (e.position).kind == Hit::Kind::none)
     {
+        if (onBeforeEdit) onBeforeEdit();
         const auto pos = toField (e.position);
         field.addClock (pos.x, pos.y, 8);
         repaint();
@@ -684,6 +688,9 @@ void FieldView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
 {
     const auto hit = hitAt (e.position);
     const double delta = static_cast<double> (wheel.deltaY) * 0.08;
+
+    if (hit.kind != Hit::Kind::none && onBeforeContinuousEdit)
+        onBeforeContinuousEdit();
 
     if (hit.kind == Hit::Kind::clock || hit.kind == Hit::Kind::clockRing)
     {
@@ -711,6 +718,7 @@ bool FieldView::isInterestedInDragSource (const SourceDetails& details)
 
 void FieldView::itemDropped (const SourceDetails& details)
 {
+    if (onBeforeEdit) onBeforeEdit();
     const int slot = details.description.toString().fromFirstOccurrenceOf ("pool:", false, false).getIntValue();
     const auto pos = toField (details.localPosition.toFloat());
     field.addPlayer (pos.x, pos.y, slot);
@@ -741,8 +749,10 @@ void FieldView::showEmptyMenu (juce::Point<double> at)
     juce::Component::SafePointer<FieldView> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options(), [safe, at] (int result)
     {
-        if (safe == nullptr)
+        if (safe == nullptr || result == 0)
             return;
+
+        if (safe->onBeforeEdit) safe->onBeforeEdit();
 
         if (result >= addClockBase && result <= addClockBase + 32)
             safe->field.addClock (at.x, at.y, result - addClockBase);
@@ -803,6 +813,8 @@ void FieldView::showClockMenu (int id)
     {
         if (safe == nullptr || r == 0)
             return;
+
+        if (safe->onBeforeEdit) safe->onBeforeEdit();
 
         auto& f = safe->field;
 
@@ -874,6 +886,8 @@ void FieldView::showSweepMenu (int id)
         if (safe == nullptr || r == 0)
             return;
 
+        if (safe->onBeforeEdit) safe->onBeforeEdit();
+
         auto& f = safe->field;
         const auto* cur = f.findSweep (id);
         if (cur == nullptr)
@@ -924,6 +938,8 @@ void FieldView::showZoneMenu (int id)
         if (safe == nullptr || r == 0)
             return;
 
+        if (safe->onBeforeEdit) safe->onBeforeEdit();
+
         auto& f = safe->field;
         if (r == removeItem)                                           f.removeZone (id);
         else if (r >= zoneTypeBase && r < zoneTypeBase + f13ld::fxCount) f.setZoneType (id, static_cast<f13ld::FxType> (r - zoneTypeBase));
@@ -961,6 +977,8 @@ void FieldView::showPlayerMenu (int id)
     {
         if (safe == nullptr || r == 0)
             return;
+
+        if (safe->onBeforeEdit) safe->onBeforeEdit();
 
         auto& f = safe->field;
         using FM = f13ld::FieldModel;

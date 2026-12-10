@@ -50,16 +50,27 @@ int FieldModel::freeClockSlot() const noexcept
 
 std::optional<int> FieldModel::addPlayer (double x, double y, int sampleSlot)
 {
-    const int id = freePlayerSlot();
-    if (id < 0)
+    PlayerObject p;
+    p.x = x;
+    p.y = y;
+    p.sampleSlot = sampleSlot;
+    return addPlayerWithId (freePlayerSlot(), p);
+}
+
+std::optional<int> FieldModel::addPlayerWithId (int id, const PlayerObject& source)
+{
+    if (id < 0 || id >= Engine::maxPlayers || findPlayer (id) != nullptr)
         return std::nullopt;
 
-    PlayerObject p;
+    PlayerObject p = source;
     p.id = id;
-    p.x = std::clamp (x, 0.0, 1.0);
-    p.y = std::clamp (y, 0.0, 1.0);
-    p.sampleSlot = sampleSlot;
+    p.x = std::clamp (p.x, 0.0, 1.0);
+    p.y = std::clamp (p.y, 0.0, 1.0);
+    p.sentClock = -2;
+    p.sentPan = 2.0;
+    p.sentFx.fill (-1.0);
     players.push_back (p);
+    const int sampleSlot = p.sampleSlot;
 
     Command c;
     c.index = id;
@@ -80,23 +91,52 @@ std::optional<int> FieldModel::addPlayer (double x, double y, int sampleSlot)
 
 std::optional<int> FieldModel::addClock (double x, double y, int division)
 {
-    const int id = freeClockSlot();
-    if (id < 0)
+    ClockObject k;
+    k.x = x;
+    k.y = y;
+    k.division = division;
+    return addClockWithId (freeClockSlot(), k);
+}
+
+std::optional<int> FieldModel::addClockWithId (int id, const ClockObject& source)
+{
+    if (id < 0 || id >= Engine::maxClocks || findClock (id) != nullptr)
         return std::nullopt;
 
-    ClockObject k;
+    ClockObject k = source;
     k.id = id;
-    k.x = std::clamp (x, 0.0, 1.0);
-    k.y = std::clamp (y, 0.0, 1.0);
-    k.division = division;
+    k.x = std::clamp (k.x, 0.0, 1.0);
+    k.y = std::clamp (k.y, 0.0, 1.0);
     clocks.push_back (k);
 
     Command c;
     c.type = CommandType::clockActivate;
     c.index = id;
-    c.a = division;
+    c.a = k.division;
     c.seed = deriveSeed (seed, ++objectCounter);
     send (c);
+
+    // Restored clocks bring their pattern, probability and Euclid settings.
+    if (k.steps > 1 || k.hits != 1 || k.rotation != 0)
+    {
+        Command e;
+        e.type = CommandType::clockSetEuclid;
+        e.index = id;
+        e.a = k.steps; e.b = k.hits; e.c = k.rotation;
+        send (e);
+    }
+
+    if (k.probability < 1.0)
+    {
+        Command p;
+        p.type = CommandType::clockSetProbability;
+        p.index = id;
+        p.value = k.probability;
+        send (p);
+    }
+
+    if (k.stepMode)
+        sendClockPattern (clocks.back());
 
     sync();
     return id;
@@ -223,13 +263,22 @@ std::optional<int> FieldModel::addSweep (double x, double y)
         if (findSweep (slot) == nullptr)
             id = slot;
 
-    if (id < 0)
+    SweepObject sw;
+    sw.x = x;
+    sw.y = y;
+    return addSweepWithId (id, sw);
+}
+
+std::optional<int> FieldModel::addSweepWithId (int id, const SweepObject& source)
+{
+    if (id < 0 || id >= maxSweeps || findSweep (id) != nullptr)
         return std::nullopt;
 
-    SweepObject sw;
+    SweepObject sw = source;
     sw.id = id;
-    sw.x = std::clamp (x, 0.0, 1.0);
-    sw.y = std::clamp (y, 0.0, 1.0);
+    sw.x = std::clamp (sw.x, 0.0, 1.0);
+    sw.y = std::clamp (sw.y, 0.0, 1.0);
+    sw.sentTargets.clear();
     sweeps.push_back (sw);
 
     Command c;
@@ -551,6 +600,209 @@ void FieldModel::setPoolSlot (int slot, const SampleData* sample)
     c.index = slot;
     c.sample = sample;
     send (c);
+}
+
+void FieldModel::setPlayerGain (int id, double gain)
+{
+    if (auto* p = findPlayerMutable (id))
+    {
+        p->gain = std::clamp (gain, 0.0, 2.0);
+        Command c;
+        c.type = CommandType::playerSetGain;
+        c.index = id;
+        c.value = p->gain;
+        send (c);
+    }
+}
+
+void FieldModel::setPlayerSample (int id, int poolSlot)
+{
+    if (auto* p = findPlayerMutable (id))
+    {
+        p->sampleSlot = poolSlot;
+        Command c;
+        c.type = CommandType::playerSetSample;
+        c.index = id;
+        c.a = poolSlot;
+        send (c);
+    }
+}
+
+FieldModel::State FieldModel::capture() const
+{
+    State s;
+    s.players = players;
+    s.clocks = clocks;
+    s.zones = zones;
+    s.sweeps = sweeps;
+    s.tempo = tempo;
+    s.loopMaxSeconds = loopMaxSeconds;
+    return s;
+}
+
+namespace
+{
+    bool near (double a, double b) { return std::abs (a - b) < 1.0e-9; }
+
+    bool sameStep (const Step& a, const Step& b)
+    {
+        return a.on == b.on && a.probability == b.probability && near (a.semitones, b.semitones) && near (a.level, b.level);
+    }
+
+    template <typename T>
+    const T* byId (const std::vector<T>& v, int id)
+    {
+        for (const auto& o : v)
+            if (o.id == id)
+                return &o;
+        return nullptr;
+    }
+}
+
+void FieldModel::applyState (const State& target)
+{
+    if (! near (target.tempo, tempo))
+        setTempo (target.tempo);
+    if (! near (target.loopMaxSeconds, loopMaxSeconds))
+        setLoopMaxSeconds (target.loopMaxSeconds);
+
+    // Remove what the target does not have (frees IDs before adding).
+    std::vector<int> gone;
+    for (const auto& p : players) if (byId (target.players, p.id) == nullptr) gone.push_back (p.id);
+    for (int id : gone) removePlayer (id);
+    gone.clear();
+    for (const auto& k : clocks) if (byId (target.clocks, k.id) == nullptr) gone.push_back (k.id);
+    for (int id : gone) removeClock (id);
+    gone.clear();
+    for (const auto& sw : sweeps) if (byId (target.sweeps, sw.id) == nullptr) gone.push_back (sw.id);
+    for (int id : gone) removeSweep (id);
+
+    // Players
+    for (const auto& t : target.players)
+    {
+        const auto* p = findPlayer (t.id);
+        if (p == nullptr) { addPlayerWithId (t.id, t); continue; }
+
+        if (p->sampleSlot != t.sampleSlot)            setPlayerSample (t.id, t.sampleSlot);
+        if (! near (p->gain, t.gain))                 setPlayerGain (t.id, t.gain);
+        if (! near (p->speed, t.speed))               setPlayerSpeed (t.id, t.speed);
+        if (! near (p->changeProbability, t.changeProbability)) setPlayerChangeProbability (t.id, t.changeProbability);
+        if (auto* m = findPlayerMutable (t.id)) { m->x = t.x; m->y = t.y; }
+    }
+
+    // Clocks
+    for (const auto& t : target.clocks)
+    {
+        const auto* k = findClock (t.id);
+        if (k == nullptr) { addClockWithId (t.id, t); continue; }
+
+        if (k->division != t.division)                setClockDivision (t.id, t.division);
+        if (k->steps != t.steps || k->hits != t.hits || k->rotation != t.rotation)
+            setClockEuclid (t.id, t.steps, t.hits, t.rotation);
+        if (! near (k->probability, t.probability))   setClockProbability (t.id, t.probability);
+
+        bool patternDiffers = k->stepMode != t.stepMode || k->stepCount != t.stepCount;
+        for (int i = 0; i < Clock::maxSteps && ! patternDiffers; ++i)
+            patternDiffers = ! sameStep (k->pattern[static_cast<std::size_t> (i)], t.pattern[static_cast<std::size_t> (i)]);
+
+        auto* m = findClockMutable (t.id);
+        m->x = t.x; m->y = t.y; m->radius = t.radius;
+
+        if (patternDiffers)
+        {
+            m->pattern = t.pattern;
+            setClockStepMode (t.id, t.stepMode, t.stepCount);
+        }
+    }
+
+    // Sweeps
+    for (const auto& t : target.sweeps)
+    {
+        const auto* sw = findSweep (t.id);
+        if (sw == nullptr) { addSweepWithId (t.id, t); continue; }
+
+        if (sw->bars != t.bars || sw->pendulum != t.pendulum || sw->clockwise != t.clockwise || ! near (sw->gateBeats, t.gateBeats))
+            setSweepParams (t.id, t.bars, t.pendulum, t.clockwise, t.gateBeats);
+
+        auto* m = findSweepMutable (t.id);
+        m->x = t.x; m->y = t.y; m->radius = t.radius;
+    }
+
+    // Zones live only here: take them as they are.
+    zones = target.zones;
+
+    sync();
+}
+
+FieldModel::State FieldModel::interpolate (const State& a, const State& b, double t)
+{
+    const double u = std::clamp (t, 0.0, 1.0);
+    auto lerp = [u] (double x, double y) { return x + (y - x) * u; };
+
+    State r = b;
+    r.tempo = lerp (a.tempo, b.tempo);
+
+    for (auto& p : r.players)
+        if (const auto* from = byId (a.players, p.id)) { p.x = lerp (from->x, p.x); p.y = lerp (from->y, p.y); }
+
+    for (auto& k : r.clocks)
+        if (const auto* from = byId (a.clocks, k.id))
+        { k.x = lerp (from->x, k.x); k.y = lerp (from->y, k.y); k.radius = lerp (from->radius, k.radius); }
+
+    for (auto& z : r.zones)
+        if (const auto* from = byId (a.zones, z.id))
+        { z.x = lerp (from->x, z.x); z.y = lerp (from->y, z.y); z.radius = lerp (from->radius, z.radius); z.amount = lerp (from->amount, z.amount); }
+
+    for (auto& sw : r.sweeps)
+        if (const auto* from = byId (a.sweeps, sw.id))
+        { sw.x = lerp (from->x, sw.x); sw.y = lerp (from->y, sw.y); sw.radius = lerp (from->radius, sw.radius); }
+
+    return r;
+}
+
+bool FieldModel::sameField (const State& a, const State& b)
+{
+    if (a.players.size() != b.players.size() || a.clocks.size() != b.clocks.size()
+        || a.zones.size() != b.zones.size() || a.sweeps.size() != b.sweeps.size()
+        || ! near (a.tempo, b.tempo) || ! near (a.loopMaxSeconds, b.loopMaxSeconds))
+        return false;
+
+    for (const auto& p : a.players)
+    {
+        const auto* q = byId (b.players, p.id);
+        if (q == nullptr || ! near (p.x, q->x) || ! near (p.y, q->y) || p.sampleSlot != q->sampleSlot
+            || ! near (p.speed, q->speed) || ! near (p.gain, q->gain) || ! near (p.changeProbability, q->changeProbability))
+            return false;
+    }
+
+    for (const auto& k : a.clocks)
+    {
+        const auto* q = byId (b.clocks, k.id);
+        if (q == nullptr || ! near (k.x, q->x) || ! near (k.y, q->y) || ! near (k.radius, q->radius) || k.division != q->division
+            || k.steps != q->steps || k.hits != q->hits || k.rotation != q->rotation || ! near (k.probability, q->probability)
+            || k.stepMode != q->stepMode || k.stepCount != q->stepCount)
+            return false;
+        for (int i = 0; i < Clock::maxSteps; ++i)
+            if (! sameStep (k.pattern[static_cast<std::size_t> (i)], q->pattern[static_cast<std::size_t> (i)]))
+                return false;
+    }
+
+    for (const auto& z : a.zones)
+    {
+        const auto* q = byId (b.zones, z.id);
+        if (q == nullptr || ! near (z.x, q->x) || ! near (z.y, q->y) || ! near (z.radius, q->radius) || z.type != q->type || ! near (z.amount, q->amount))
+            return false;
+    }
+
+    for (const auto& sw : a.sweeps)
+    {
+        const auto* q = byId (b.sweeps, sw.id);
+        if (q == nullptr || ! near (sw.x, q->x) || ! near (sw.y, q->y) || ! near (sw.radius, q->radius) || sw.bars != q->bars
+            || sw.pendulum != q->pendulum || sw.clockwise != q->clockwise || ! near (sw.gateBeats, q->gateBeats))
+            return false;
+    }
+
+    return true;
 }
 
 void FieldModel::setPlayerSpeed (int id, double speed)

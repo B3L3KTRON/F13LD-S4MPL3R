@@ -22,7 +22,13 @@ public:
 
     void shutdown() override { mainWindow = nullptr; }
 
-    void systemRequestedQuit() override { quit(); }
+    void systemRequestedQuit() override
+    {
+        if (mainWindow != nullptr)
+            if (auto* main = dynamic_cast<MainComponent*> (mainWindow->getContentComponent()))
+                main->saveOnQuit();
+        quit();
+    }
 
 private:
     void openFromCommandLine (const juce::String& commandLine)

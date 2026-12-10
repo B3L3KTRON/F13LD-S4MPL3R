@@ -11,7 +11,10 @@ target_sources (F13LD_S4MPL3R PRIVATE
     Source/MainComponent.cpp
     Source/FieldView.cpp
     Source/TapeDeck.cpp
-    Source/SampleShelf.cpp)
+    Source/SampleShelf.cpp
+    Source/Session.cpp
+    Source/SnapshotBar.cpp
+    Source/MainSession.cpp)
 
 target_compile_definitions (F13LD_S4MPL3R PRIVATE
     JUCE_WEB_BROWSER=0

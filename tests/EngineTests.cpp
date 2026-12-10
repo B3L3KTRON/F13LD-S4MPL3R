@@ -702,6 +702,59 @@ int main()
         CHECK (std::abs (crossings / 2.0 / 0.5 - 440.0) < 6.0);
     });
 
+
+    run ("state: capture, change, restore gives back the same field", []
+    {
+        Rig rig;
+        const int slot = rig.addSample (makeSine (220.0, 1.0));
+        rig.field.setPlaying (true);
+        rig.field.randomise ({ slot });
+        const auto before = rig.field.capture();
+        render (rig.engine, 0.2);
+
+        // Change a lot: move, remove, add, re-pattern.
+        if (! rig.field.getPlayers().empty())
+            rig.field.movePlayer (rig.field.getPlayers().front().id, 0.1, 0.9);
+        rig.field.addZone (0.2, 0.2, FxType::crush);
+        rig.field.addSweep (0.8, 0.8);
+        rig.field.setTempo (91.0);
+        if (! rig.field.getClocks().empty())
+            rig.field.removeClock (rig.field.getClocks().front().id);
+        CHECK (! FieldModel::sameField (before, rig.field.capture()));
+
+        rig.field.applyState (before);
+        CHECK (FieldModel::sameField (before, rig.field.capture()));
+        CHECK (allFinite (render (rig.engine, 0.2).l));
+    });
+
+    run ("applying an unchanged state sends nothing (no retriggers)", []
+    {
+        Rig rig;
+        const int slot = rig.addSample (makeSine (220.0, 1.0));
+        rig.field.setPlaying (true);
+        rig.field.randomise ({ slot });
+        render (rig.engine, 0.1);
+
+        const auto posted = rig.engine.postedCommands();
+        rig.field.applyState (rig.field.capture());
+        CHECK (rig.engine.postedCommands() == posted);
+    });
+
+    run ("morph: positions halfway, objects and settings from the target", []
+    {
+        Engine engine;
+        FieldModel field (engine);
+        const int id = *field.addPlayer (0.2, 0.2, -1);
+        const auto a = field.capture();
+        field.movePlayer (id, 0.6, 0.8);
+        field.addClock (0.5, 0.5, 4);
+        const auto b = field.capture();
+
+        const auto mid = FieldModel::interpolate (a, b, 0.5);
+        CHECK (mid.players.size() == 1 && mid.clocks.size() == 1);
+        CHECK (std::abs (mid.players[0].x - 0.4) < 1.0e-9 && std::abs (mid.players[0].y - 0.5) < 1.0e-9);
+    });
+
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

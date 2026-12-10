@@ -28,6 +28,11 @@ public:
 
     void setTheme (const Theme& t);
 
+    /** Called right before the user changes the field (for undo). */
+    std::function<void()> onBeforeEdit;
+    /** Called for continuous edits (scroll wheel), which the owner may coalesce. */
+    std::function<void()> onBeforeContinuousEdit;
+
     /** Normalised field position (0..1) of a point in this component. */
     juce::Point<double> toField (juce::Point<float> p) const;
 
