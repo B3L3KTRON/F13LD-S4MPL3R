@@ -274,7 +274,8 @@ void MainComponent::randomiseField()
     loopSlider.setValue (result.loopMaxSeconds, juce::dontSendNotification);
     showMessage ("New field: " + juce::String (result.players) + " players, " + juce::String (result.clocks)
                  + (result.clocks == 1 ? " clock, " : " clocks, ") + juce::String (result.zones)
-                 + (result.zones == 1 ? " zone, " : " zones, ") + juce::String (field.getLinks().size()) + " links");
+                 + (result.zones == 1 ? " zone, " : " zones, ") + juce::String (field.getLinks().size()) + " links"
+                 + (result.sweeps > 0 ? ", a radar sweep" : "") + (result.stepRings > 0 ? ", a step ring" : ""));
     fieldView.repaint();
 }
 

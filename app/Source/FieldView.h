@@ -17,7 +17,9 @@
     - drag the edge of a circle to change its reach (or scroll over it)
     - double-click empty space to add a 1/8 clock
     - right-click for menus (add clock or zone, division, Euclid, speed, remove)
-    - drop a sample from the shelf to create a player */
+    - drop a sample from the shelf to create a player
+    - step ring: click a step to switch it, drag up/down for pitch,
+      Shift-drag for level, Alt-click for probability */
 class FieldView : public juce::Component,
                   public juce::DragAndDropTarget
 {
@@ -45,9 +47,10 @@ public:
 private:
     struct Hit
     {
-        enum class Kind { none, player, clock, zone, clockRing, zoneRing };
+        enum class Kind { none, player, clock, zone, sweep, stepDot, clockRing, zoneRing, sweepRing };
         Kind kind = Kind::none;
         int id = -1;
+        int index = -1; // step number for stepDot
     };
 
     juce::Point<float> toScreen (double x, double y) const;
@@ -58,6 +61,11 @@ private:
     void showPlayerMenu (int id);
     void showClockMenu (int id);
     void showZoneMenu (int id);
+    void showSweepMenu (int id);
+    void drawSweep (juce::Graphics& g, const f13ld::FieldModel::SweepObject& sw);
+    void drawStepRing (juce::Graphics& g, const f13ld::FieldModel::ClockObject& k, juce::Point<float> c);
+    juce::Point<float> stepDotPosition (const f13ld::FieldModel::ClockObject& k, int step) const;
+    static double sweepPosition (const f13ld::FieldModel::SweepObject& sw, double beat);
     void drawZone (juce::Graphics& g, const f13ld::FieldModel::ZoneObject& z);
     float reachPixels (double radius) const;
 
@@ -78,11 +86,15 @@ private:
     std::array<float, f13ld::Engine::maxPlayers> smoothedPeaks {};
 
     Hit dragging;
+    f13ld::Step dragStartStep;      // step being edited by a drag
+    bool stepDragged = false;
 
     static constexpr float playerSize = 46.0f;
     static constexpr float clockSize = 22.0f;
     static constexpr float zoneMarkerSize = 14.0f;
     static constexpr float ringGrab = 7.0f; // how close to a ring edge counts as grabbing it
+    static constexpr float stepRingRadius = 46.0f;
+    static constexpr float sweepMarkerSize = 9.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FieldView)
 };

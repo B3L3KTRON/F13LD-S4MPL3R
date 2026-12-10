@@ -40,6 +40,24 @@ void Clock::setProbability (double p) noexcept
     probability = std::clamp (p, 0.0, 1.0);
 }
 
+void Clock::setStepMode (bool enabled, int count) noexcept
+{
+    stepMode = enabled;
+    stepCount = std::clamp (count, 1, maxSteps);
+}
+
+void Clock::setStep (int index, const Step& step) noexcept
+{
+    if (index >= 0 && index < maxSteps)
+    {
+        auto& s = pattern[index];
+        s = step;
+        s.probability = std::clamp (s.probability, 0, 100);
+        s.semitones = std::clamp (s.semitones, -24.0, 24.0);
+        s.level = std::clamp (s.level, 0.0, 1.0);
+    }
+}
+
 int Clock::collectEvents (int clockIndex, double beatStart, double beatSpan, double samplesPerBeat,
                           int blockSize, ClockEvent* out, int count, int capacity) noexcept
 {
@@ -67,14 +85,32 @@ int Clock::collectEvents (int clockIndex, double beatStart, double beatSpan, dou
         auto offset = static_cast<int> (std::llround ((boundary - beatStart) * samplesPerBeat));
         offset = std::clamp (offset, 0, blockSize - 1);
 
-        if (! euclidHit (static_cast<int> (step % steps), steps, hits, rotation))
+        ClockEvent ev;
+        ev.offset = offset;
+        ev.clock = clockIndex;
+        ev.step = step;
+
+        if (stepMode)
+        {
+            const auto& s = pattern[static_cast<std::size_t> (step % stepCount)];
+            if (! s.on)
+                continue;
+            if (s.probability < 100 && ! rng.chance (s.probability / 100.0))
+                continue;
+
+            ev.speed = std::pow (2.0, s.semitones / 12.0);
+            ev.gain = s.level;
+        }
+        else if (! euclidHit (static_cast<int> (step % steps), steps, hits, rotation))
+        {
             continue;
+        }
 
         if (probability < 1.0 && ! rng.chance (probability))
             continue;
 
         if (count < capacity)
-            out[count++] = { offset, clockIndex, step };
+            out[count++] = ev;
     }
 
     return count;

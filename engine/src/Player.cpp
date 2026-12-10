@@ -29,6 +29,8 @@ void Player::activate (std::uint64_t seed) noexcept
     rng.reseed (seed);
     clock = -1;
     gate = gateTarget = 0.0;
+    holdRemaining = -1;
+    stepSpeed = stepGain = stepGainTarget = 1.0;
     main = {};
     for (auto& t : tails)
         t = {};
@@ -101,7 +103,7 @@ void Player::setDrift (double d) noexcept { drift = std::clamp (d, 0.0, 1.0); }
 void Player::updateRate() noexcept
 {
     const double sourceRate = sample != nullptr ? sample->sampleRate : sampleRate;
-    rate = speed * sourceRate / sampleRate;
+    rate = speed * stepSpeed * sourceRate / sampleRate;
 }
 
 void Player::fitLoopWindow (bool randomise) noexcept
@@ -143,10 +145,15 @@ void Player::driftLoopWindow() noexcept
     fitLoopWindow (false);
 }
 
-void Player::trigger (const PoolView& pool) noexcept
+void Player::trigger (const PoolView& pool, std::int64_t gateSamples, double newStepSpeed, double newStepGain) noexcept
 {
     if (! active || deactivating)
         return;
+
+    holdRemaining = gateSamples < 0 ? -1 : std::max<std::int64_t> (1, gateSamples);
+    stepSpeed = std::clamp (newStepSpeed, 0.0625, 16.0);
+    stepGainTarget = std::clamp (newStepGain, 0.0, 1.0);
+    updateRate();
 
     if (changeProbability > 0.0 && pool.count > 0 && rng.chance (changeProbability))
     {
@@ -237,6 +244,10 @@ void Player::render (float* outL, float* outR, int start, int n) noexcept
     for (int k = start; k < start + n; ++k)
     {
         gain = targetGain + (gain - targetGain) * smoothCoeff;
+        stepGain = stepGainTarget + (stepGain - stepGainTarget) * smoothCoeff;
+
+        if (holdRemaining > 0 && --holdRemaining == 0)
+            gateTarget = 0.0; // a sweep's gate ends: fade out
         pan = targetPan + (pan - targetPan) * smoothCoeff;
 
         if (gate < gateTarget)      gate = std::min (gateTarget, gate + gateStep);
@@ -281,7 +292,7 @@ void Player::render (float* outL, float* outR, int start, int n) noexcept
         }
 
         const double angle = (pan + 1.0) * quarterPi;
-        const auto level = static_cast<float> (gain * gate);
+        const auto level = static_cast<float> (gain * stepGain * gate);
         const float outLeft = l * level * static_cast<float> (std::cos (angle));
         const float outRight = r * level * static_cast<float> (std::sin (angle));
 

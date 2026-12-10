@@ -139,8 +139,229 @@ void FieldModel::clear()
 
     zones.clear();
 
+    while (! sweeps.empty())
+        removeSweep (sweeps.back().id);
+
     while (! clocks.empty())
         removeClock (clocks.back().id);
+}
+
+std::optional<int> FieldModel::addStepRing (double x, double y, int division, int stepCount)
+{
+    auto id = addClock (x, y, division);
+    if (! id)
+        return id;
+
+    auto* k = findClockMutable (*id);
+    for (int i = 0; i < Clock::maxSteps; ++i)
+        k->pattern[static_cast<std::size_t> (i)].on = (i % 4 == 0);
+
+    setClockStepMode (*id, true, stepCount);
+    return id;
+}
+
+void FieldModel::sendClockPattern (const ClockObject& k)
+{
+    Command c;
+    c.type = CommandType::clockSetStepMode;
+    c.index = k.id;
+    c.a = k.stepMode ? 1 : 0;
+    c.b = k.stepCount;
+    send (c);
+
+    if (! k.stepMode)
+        return;
+
+    for (int i = 0; i < Clock::maxSteps; ++i)
+    {
+        const auto& st = k.pattern[static_cast<std::size_t> (i)];
+        Command s;
+        s.type = CommandType::clockSetStep;
+        s.index = k.id;
+        s.a = i;
+        s.b = st.on ? 1 : 0;
+        s.c = st.probability;
+        s.value = st.semitones;
+        s.value2 = st.level;
+        send (s);
+    }
+}
+
+void FieldModel::setClockStepMode (int id, bool enabled, int stepCount)
+{
+    if (auto* k = findClockMutable (id))
+    {
+        k->stepMode = enabled;
+        k->stepCount = std::clamp (stepCount, 1, Clock::maxSteps);
+        sendClockPattern (*k);
+    }
+}
+
+void FieldModel::setClockStep (int id, int index, const Step& step)
+{
+    auto* k = findClockMutable (id);
+    if (k == nullptr || index < 0 || index >= Clock::maxSteps)
+        return;
+
+    k->pattern[static_cast<std::size_t> (index)] = step;
+
+    Command c;
+    c.type = CommandType::clockSetStep;
+    c.index = id;
+    c.a = index;
+    c.b = step.on ? 1 : 0;
+    c.c = step.probability;
+    c.value = step.semitones;
+    c.value2 = step.level;
+    send (c);
+}
+
+std::optional<int> FieldModel::addSweep (double x, double y)
+{
+    int id = -1;
+    for (int slot = 0; slot < maxSweeps && id < 0; ++slot)
+        if (findSweep (slot) == nullptr)
+            id = slot;
+
+    if (id < 0)
+        return std::nullopt;
+
+    SweepObject sw;
+    sw.id = id;
+    sw.x = std::clamp (x, 0.0, 1.0);
+    sw.y = std::clamp (y, 0.0, 1.0);
+    sweeps.push_back (sw);
+
+    Command c;
+    c.type = CommandType::sweepActivate;
+    c.index = id;
+    send (c);
+    sendSweepParams (sweeps.back());
+    sync();
+    return id;
+}
+
+void FieldModel::removeSweep (int id)
+{
+    const auto it = std::find_if (sweeps.begin(), sweeps.end(), [id] (const SweepObject& s) { return s.id == id; });
+    if (it == sweeps.end())
+        return;
+
+    Command c;
+    c.type = CommandType::sweepDeactivate;
+    c.index = id;
+    send (c);
+    sweeps.erase (it);
+    flush();
+}
+
+void FieldModel::moveSweep (int id, double x, double y)
+{
+    if (auto* s = findSweepMutable (id))
+    {
+        s->x = std::clamp (x, 0.0, 1.0);
+        s->y = std::clamp (y, 0.0, 1.0);
+        sync();
+    }
+}
+
+void FieldModel::setSweepRadius (int id, double radius)
+{
+    if (auto* s = findSweepMutable (id))
+    {
+        s->radius = std::clamp (radius, 0.06, 0.8);
+        sync();
+    }
+}
+
+void FieldModel::setSweepParams (int id, int bars, bool pendulum, bool clockwise, double gateBeats)
+{
+    if (auto* s = findSweepMutable (id))
+    {
+        s->bars = std::clamp (bars, 1, 16);
+        s->pendulum = pendulum;
+        s->clockwise = clockwise;
+        s->gateBeats = gateBeats;
+        sendSweepParams (*s);
+        flush();
+    }
+}
+
+void FieldModel::sendSweepParams (const SweepObject& sw)
+{
+    Command c;
+    c.type = CommandType::sweepSetParams;
+    c.index = sw.id;
+    c.value = sw.bars * 4.0;
+    c.a = sw.pendulum ? 1 : 0;
+    c.b = sw.clockwise ? 1 : 0;
+    c.value2 = sw.gateBeats;
+    send (c);
+}
+
+const FieldModel::SweepObject* FieldModel::findSweep (int id) const noexcept
+{
+    for (const auto& s : sweeps)
+        if (s.id == id)
+            return &s;
+    return nullptr;
+}
+
+FieldModel::SweepObject* FieldModel::findSweepMutable (int id) noexcept
+{
+    return const_cast<SweepObject*> (findSweep (id));
+}
+
+double FieldModel::angleFrom (const SweepObject& sw, double x, double y) const noexcept
+{
+    const double dx = (x - sw.x) * aspect;
+    const double dy = y - sw.y; // screen y grows downwards
+    double a = std::atan2 (dx, -dy) / 6.283185307179586;
+    return a < 0.0 ? a + 1.0 : a;
+}
+
+bool FieldModel::inSweepReach (const SweepObject& sw, const PlayerObject& p) const noexcept
+{
+    const double d = std::hypot ((p.x - sw.x) * aspect, p.y - sw.y);
+    return d > 0.02 && d <= sw.radius;
+}
+
+void FieldModel::syncSweeps()
+{
+    for (auto& sw : sweeps)
+    {
+        std::vector<std::pair<int, double>> targets;
+        for (const auto& p : players)
+            if (inSweepReach (sw, p) && static_cast<int> (targets.size()) < Sweep::maxTargets)
+                targets.emplace_back (p.id, angleFrom (sw, p.x, p.y));
+
+        bool same = targets.size() == sw.sentTargets.size();
+        for (std::size_t i = 0; same && i < targets.size(); ++i)
+            same = targets[i].first == sw.sentTargets[i].first
+                   && std::abs (targets[i].second - sw.sentTargets[i].second) < 1.0e-5;
+
+        if (same)
+            continue;
+
+        for (std::size_t i = 0; i < targets.size(); ++i)
+        {
+            Command c;
+            c.type = CommandType::sweepSetTarget;
+            c.index = sw.id;
+            c.a = static_cast<std::int32_t> (i);
+            c.b = targets[i].first;
+            c.value = targets[i].second;
+            send (c);
+        }
+
+        Command c;
+        c.type = CommandType::sweepSetTargetCount;
+        c.index = sw.id;
+        c.a = static_cast<std::int32_t> (targets.size());
+        send (c);
+
+        sw.sentTargets = std::move (targets);
+    }
 }
 
 std::optional<int> FieldModel::addZone (double x, double y, FxType type)
@@ -481,6 +702,7 @@ void FieldModel::sync()
     }
 
     syncLinks();
+    syncSweeps();
     flush();
 }
 
@@ -698,6 +920,45 @@ FieldModel::RandomResult FieldModel::randomise (const std::vector<int>& poolSlot
             havePrevious = true;
             ++perClock.at (clockIndex);
             ++result.players;
+        }
+    }
+
+    // Sequencers: sometimes a clock becomes a step ring with a random pattern...
+    if (! clockIds.empty() && r.chance (0.35))
+    {
+        const int id = clockIds.front();
+        const int count = pick ({ 8, 16, 16, 32 }, { 0.25, 0.25, 0.25, 0.25 });
+        auto* k = findClockMutable (id);
+        const double density = r.range (0.25, 0.55);
+        const double pitches[] { 0.0, 0.0, 0.0, 12.0, -12.0, 7.0, -5.0, 5.0 };
+
+        for (int i = 0; i < Clock::maxSteps; ++i)
+        {
+            auto& st = k->pattern[static_cast<std::size_t> (i)];
+            st.on = i == 0 || r.chance (density);
+            st.probability = r.chance (0.25) ? 50 + 10 * r.below (5) : 100;
+            st.semitones = r.chance (0.3) ? pitches[r.below (8)] : 0.0;
+            st.level = r.chance (0.25) ? r.range (0.4, 0.9) : 1.0;
+        }
+
+        setClockStepMode (id, true, count);
+        ++result.stepRings;
+    }
+
+    // ...and sometimes a radar sweep turns over the middle of the players.
+    if (! players.empty() && r.chance (0.35))
+    {
+        double cx = 0.0, cy = 0.0;
+        for (const auto& p : players) { cx += p.x; cy += p.y; }
+        cx /= static_cast<double> (players.size());
+        cy /= static_cast<double> (players.size());
+
+        if (auto id = addSweep (cx, cy))
+        {
+            setSweepRadius (*id, r.range (0.25, 0.45));
+            setSweepParams (*id, pick ({ 1, 2, 3, 4 }, { 0.35, 0.3, 0.15, 0.2 }), r.chance (0.25), r.chance (0.75),
+                            pick ({ 25, 100, 400 }, { 0.35, 0.45, 0.2 }) / 100.0);
+            ++result.sweeps;
         }
     }
 

@@ -1,5 +1,8 @@
 #include "FieldView.h"
 
+#include <f13ld/Euclid.h>
+#include <f13ld/Sweep.h>
+
 #include <cmath>
 
 namespace
@@ -20,7 +23,13 @@ namespace
         addZoneBase = 700,       // + FxType
         zoneTypeBase = 720,      // + FxType
         zoneDepthBase = 740,     // + percent
-        removeItem = 900
+        addStepRingBase = 800,   // + division
+        addSweepItem = 850,
+        stepModeBase = 860,      // + step count (8, 16, 32)
+        sweepBarsBase = 900,     // + bars
+        sweepTurn = 920, sweepPendulum, sweepClockwise, sweepCounter,
+        sweepGateShort = 930, sweepGateMedium, sweepGateLong,
+        removeItem = 990
     };
 }
 
@@ -61,7 +70,18 @@ float FieldView::reachPixels (double radius) const
 
 FieldView::Hit FieldView::hitAt (juce::Point<float> p) const
 {
-    // Centre markers first: clocks, then zones, then players.
+    // Step dots first: they are small and sit on top.
+    for (const auto& k : field.getClocks())
+        if (k.stepMode)
+            for (int i = 0; i < k.stepCount; ++i)
+                if (stepDotPosition (k, i).getDistanceFrom (p) < 7.0f)
+                    return { Hit::Kind::stepDot, k.id, i };
+
+    // Centre markers: clocks, sweeps, zones, then players.
+    for (const auto& sw : field.getSweeps())
+        if (toScreen (sw.x, sw.y).getDistanceFrom (p) < sweepMarkerSize + 5.0f)
+            return { Hit::Kind::sweep, sw.id };
+
     for (const auto& k : field.getClocks())
         if (toScreen (k.x, k.y).getDistanceFrom (p) < clockSize)
             return { Hit::Kind::clock, k.id };
@@ -86,6 +106,10 @@ FieldView::Hit FieldView::hitAt (juce::Point<float> p) const
     for (const auto& z : field.getZones())
         if (std::abs (toScreen (z.x, z.y).getDistanceFrom (p) - reachPixels (z.radius)) < ringGrab)
             return { Hit::Kind::zoneRing, z.id };
+
+    for (const auto& sw : field.getSweeps())
+        if (std::abs (toScreen (sw.x, sw.y).getDistanceFrom (p) - reachPixels (sw.radius)) < ringGrab)
+            return { Hit::Kind::sweepRing, sw.id };
 
     return {};
 }
@@ -272,6 +296,9 @@ void FieldView::paint (juce::Graphics& g)
     for (const auto& z : field.getZones())
         drawZone (g, z);
 
+    for (const auto& sw : field.getSweeps())
+        drawSweep (g, sw);
+
     for (const auto& link : field.getLinks())
         drawLink (g, link);
 
@@ -356,14 +383,126 @@ void FieldView::drawClock (juce::Graphics& g, const f13ld::FieldModel::ClockObje
     g.setColour (theme.accent);
     g.fillPath (diamond);
 
+    if (k.stepMode)
+        drawStepRing (g, k, c);
+
     g.setColour (theme.ink);
     g.setFont (juce::FontOptions (11.0f));
     juce::String label = divisionLabel (k.division);
-    if (k.steps > 1)
+    if (k.stepMode)
+        label << "  " << k.stepCount << " steps";
+    else if (k.steps > 1)
         label << "  E(" << k.hits << "," << k.steps << ")";
     if (k.probability < 0.999)
         label << "  " << juce::roundToInt (k.probability * 100.0) << "%";
-    g.drawText (label, juce::Rectangle<float> (120.0f, 14.0f).withCentre ({ c.x, c.y + s + 12.0f }),
+    const float labelY = k.stepMode ? c.y + stepRingRadius + 16.0f : c.y + s + 12.0f;
+    g.drawText (label, juce::Rectangle<float> (140.0f, 14.0f).withCentre ({ c.x, labelY }),
+                juce::Justification::centred);
+}
+
+juce::Point<float> FieldView::stepDotPosition (const f13ld::FieldModel::ClockObject& k, int step) const
+{
+    const auto c = toScreen (k.x, k.y);
+    const float a = juce::MathConstants<float>::twoPi * static_cast<float> (step) / static_cast<float> (k.stepCount);
+    return { c.x + stepRingRadius * std::sin (a), c.y - stepRingRadius * std::cos (a) };
+}
+
+void FieldView::drawStepRing (juce::Graphics& g, const f13ld::FieldModel::ClockObject& k, juce::Point<float> c)
+{
+    g.setColour (theme.quiet.withAlpha (0.35f));
+    g.drawEllipse (juce::Rectangle<float> (stepRingRadius * 2.0f, stepRingRadius * 2.0f).withCentre (c), 0.8f);
+
+    const double stepBeats = 4.0 / k.division;
+    const auto current = static_cast<int> (static_cast<long long> (std::floor (engine.beatPosition() / stepBeats + 1.0e-9)) % k.stepCount);
+
+    for (int i = 0; i < k.stepCount; ++i)
+    {
+        const auto& st = k.pattern[static_cast<std::size_t> (i)];
+        const auto p = stepDotPosition (k, i);
+        const float r = st.on ? 2.5f + 2.5f * static_cast<float> (st.level) : 2.5f;
+
+        // Pitch lock: a tick outward for up, inward for down.
+        if (st.on && std::abs (st.semitones) > 0.01)
+        {
+            const auto dir = (p - c) / stepRingRadius;
+            const float len = static_cast<float> (st.semitones) * 1.6f; // 12 semitones = 19 px
+            g.setColour (theme.ink.withAlpha (0.7f));
+            g.drawLine (juce::Line<float> (p + dir * r, p + dir * (r + len)), 1.2f);
+        }
+
+        if (st.on)
+        {
+            g.setColour (theme.accent.withAlpha (0.35f + 0.65f * static_cast<float> (st.probability) / 100.0f));
+            g.fillEllipse (juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (p));
+        }
+        else
+        {
+            g.setColour (theme.quiet);
+            g.drawEllipse (juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (p), 1.0f);
+        }
+
+        if (engine.isPlaying() && i == current)
+        {
+            g.setColour (theme.ink);
+            g.drawEllipse (juce::Rectangle<float> (r * 2.0f + 6.0f, r * 2.0f + 6.0f).withCentre (p), 1.2f);
+        }
+    }
+}
+
+double FieldView::sweepPosition (const f13ld::FieldModel::SweepObject& sw, double beat)
+{
+    f13ld::Sweep s;
+    s.setParams (sw.bars * 4.0, sw.pendulum, sw.clockwise, sw.gateBeats);
+    return s.positionAt (beat);
+}
+
+void FieldView::drawSweep (juce::Graphics& g, const f13ld::FieldModel::SweepObject& sw)
+{
+    const auto c = toScreen (sw.x, sw.y);
+    const float r = reachPixels (sw.radius);
+    const auto disc = juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (c);
+
+    g.setColour (theme.ink.withAlpha (0.35f));
+    g.drawEllipse (disc, 1.0f);
+
+    // Radar line with a fading trail behind it.
+    const double beat = engine.beatPosition();
+    const float twoPi = juce::MathConstants<float>::twoPi;
+    const auto now = static_cast<float> (sweepPosition (sw, beat));
+    const auto before = static_cast<float> (sweepPosition (sw, beat - 0.04 * sw.bars * 4.0));
+    const float angle = now * twoPi;
+
+    float delta = now - before;
+    if (! sw.pendulum)
+        delta = sw.clockwise ? std::fmod (delta + 1.0f, 1.0f) : -std::fmod (-delta + 1.0f, 1.0f);
+    const float trail = juce::jlimit (-0.12f, 0.12f, delta * 3.0f);
+
+    for (int i = 0; i < 8; ++i)
+    {
+        const float a0 = angle - trail * twoPi * static_cast<float> (i + 1) / 8.0f;
+        const float a1 = angle - trail * twoPi * static_cast<float> (i) / 8.0f;
+        juce::Path wedge;
+        wedge.addPieSegment (disc, std::min (a0, a1), std::max (a0, a1), 0.0f);
+        g.setColour (theme.accent.withAlpha (0.18f * (1.0f - static_cast<float> (i) / 8.0f)));
+        g.fillPath (wedge);
+    }
+
+    g.setColour (theme.accent);
+    g.drawLine (c.x, c.y, c.x + r * std::sin (angle), c.y - r * std::cos (angle), 1.8f);
+
+    // Centre marker: a ring with a dot
+    g.setColour (theme.background);
+    g.fillEllipse (juce::Rectangle<float> (sweepMarkerSize * 2.0f, sweepMarkerSize * 2.0f).withCentre (c));
+    g.setColour (theme.accent);
+    g.drawEllipse (juce::Rectangle<float> (sweepMarkerSize * 2.0f, sweepMarkerSize * 2.0f).withCentre (c), 1.6f);
+    g.fillEllipse (juce::Rectangle<float> (5.0f, 5.0f).withCentre (c));
+
+    g.setColour (theme.ink);
+    g.setFont (juce::FontOptions (11.0f));
+    juce::String label = sw.pendulum ? "PENDULUM " : "SWEEP ";
+    label << sw.bars << (sw.bars == 1 ? " BAR" : " BARS");
+    // Label on the rim, below the reach, so it never covers a player.
+    g.drawText (label, juce::Rectangle<float> (140.0f, 14.0f).withCentre ({ c.x, c.y + r + 12.0f }),
                 juce::Justification::centred);
 }
 
@@ -410,7 +549,10 @@ void FieldView::mouseDown (const juce::MouseEvent& e)
         {
             case Hit::Kind::player:    showPlayerMenu (hit.id); break;
             case Hit::Kind::clock:
+            case Hit::Kind::stepDot:
             case Hit::Kind::clockRing: showClockMenu (hit.id); break;
+            case Hit::Kind::sweep:
+            case Hit::Kind::sweepRing: showSweepMenu (hit.id); break;
             case Hit::Kind::zone:
             case Hit::Kind::zoneRing:  showZoneMenu (hit.id); break;
             case Hit::Kind::none:      showEmptyMenu (toField (e.position)); break;
@@ -419,6 +561,24 @@ void FieldView::mouseDown (const juce::MouseEvent& e)
     }
 
     dragging = hit;
+    stepDragged = false;
+
+    if (hit.kind == Hit::Kind::stepDot)
+        if (const auto* k = field.findClock (hit.id))
+        {
+            dragStartStep = k->pattern[static_cast<std::size_t> (hit.index)];
+
+            if (e.mods.isAltDown())
+            {
+                // Alt-click: probability 100 -> 75 -> 50 -> 25 -> 100
+                auto st = dragStartStep;
+                st.on = true;
+                st.probability = st.probability <= 25 ? 100 : st.probability - 25;
+                field.setClockStep (hit.id, hit.index, st);
+                dragging = {};
+                repaint();
+            }
+        }
 }
 
 void FieldView::mouseDrag (const juce::MouseEvent& e)
@@ -442,6 +602,33 @@ void FieldView::mouseDrag (const juce::MouseEvent& e)
                 field.setZoneRadius (dragging.id, static_cast<double> (toScreen (z->x, z->y).getDistanceFrom (e.position)) / heightPx);
             break;
 
+        case Hit::Kind::sweep:  field.moveSweep (dragging.id, pos.x, pos.y); break;
+
+        case Hit::Kind::sweepRing:
+            if (const auto* sw = field.findSweep (dragging.id))
+                field.setSweepRadius (dragging.id, static_cast<double> (toScreen (sw->x, sw->y).getDistanceFrom (e.position)) / heightPx);
+            break;
+
+        case Hit::Kind::stepDot:
+        {
+            // Up/down: pitch in semitones (6 px each). Shift: level.
+            const float dy = static_cast<float> (e.getDistanceFromDragStartY());
+            if (std::abs (dy) < 3.0f && ! stepDragged)
+                return;
+
+            stepDragged = true;
+            auto st = dragStartStep;
+            st.on = true;
+
+            if (e.mods.isShiftDown())
+                st.level = juce::jlimit (0.05, 1.0, dragStartStep.level - static_cast<double> (dy) / 120.0);
+            else
+                st.semitones = juce::jlimit (-12.0, 12.0, std::round (dragStartStep.semitones - static_cast<double> (dy) / 6.0));
+
+            field.setClockStep (dragging.id, dragging.index, st);
+            break;
+        }
+
         case Hit::Kind::none:
             return;
     }
@@ -454,7 +641,10 @@ void FieldView::mouseMove (const juce::MouseEvent& e)
     switch (hitAt (e.position).kind)
     {
         case Hit::Kind::clockRing:
+        case Hit::Kind::sweepRing:
         case Hit::Kind::zoneRing: setMouseCursor (juce::MouseCursor::UpDownLeftRightResizeCursor); break;
+        case Hit::Kind::stepDot:  setMouseCursor (juce::MouseCursor::PointingHandCursor); break;
+        case Hit::Kind::sweep:
         case Hit::Kind::none:     setMouseCursor (juce::MouseCursor::NormalCursor); break;
         case Hit::Kind::player:
         case Hit::Kind::clock:
@@ -464,6 +654,14 @@ void FieldView::mouseMove (const juce::MouseEvent& e)
 
 void FieldView::mouseUp (const juce::MouseEvent& e)
 {
+    // A click on a step (no drag) switches it on or off.
+    if (dragging.kind == Hit::Kind::stepDot && ! stepDragged)
+    {
+        auto st = dragStartStep;
+        st.on = ! st.on;
+        field.setClockStep (dragging.id, dragging.index, st);
+    }
+
     // Dragging a player off the field removes it.
     if (dragging.kind == Hit::Kind::player && ! getLocalBounds().toFloat().contains (e.position))
         field.removePlayer (dragging.id);
@@ -497,6 +695,11 @@ void FieldView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
         if (const auto* z = field.findZone (hit.id))
             field.setZoneRadius (hit.id, z->radius + delta);
     }
+    else if (hit.kind == Hit::Kind::sweep || hit.kind == Hit::Kind::sweepRing)
+    {
+        if (const auto* sw = field.findSweep (hit.id))
+            field.setSweepRadius (hit.id, sw->radius + delta);
+    }
 
     repaint();
 }
@@ -524,8 +727,15 @@ void FieldView::showEmptyMenu (juce::Point<double> at)
     for (int t = 0; t < f13ld::fxCount; ++t)
         zones.addItem (addZoneBase + t, fxName (static_cast<f13ld::FxType> (t)));
 
+    juce::PopupMenu rings;
+    for (int d : divisions)
+        rings.addItem (addStepRingBase + d, divisionLabel (d) + ", 16 steps");
+
     juce::PopupMenu menu;
     menu.addSubMenu ("Add clock", clocks);
+    menu.addSubMenu ("Add step ring", rings);
+    menu.addItem (addSweepItem, "Add radar sweep");
+    menu.addSeparator();
     menu.addSubMenu ("Add effect zone", zones);
 
     juce::Component::SafePointer<FieldView> safe (this);
@@ -538,6 +748,10 @@ void FieldView::showEmptyMenu (juce::Point<double> at)
             safe->field.addClock (at.x, at.y, result - addClockBase);
         else if (result >= addZoneBase && result < addZoneBase + f13ld::fxCount)
             safe->field.addZone (at.x, at.y, static_cast<f13ld::FxType> (result - addZoneBase));
+        else if (result >= addStepRingBase && result <= addStepRingBase + 32)
+            safe->field.addStepRing (at.x, at.y, result - addStepRingBase, 16);
+        else if (result == addSweepItem)
+            safe->field.addSweep (at.x, at.y);
 
         safe->repaint();
     });
@@ -553,12 +767,24 @@ void FieldView::showClockMenu (int id)
     for (int d : divisions)
         division.addItem (clockDivisionBase + d, divisionLabel (d), true, k->division == d);
 
+    const bool euclidActive = ! k->stepMode;
     juce::PopupMenu euclid;
-    euclid.addItem (euclidOff, "Every step", true, k->steps <= 1);
-    euclid.addItem (euclid38, "E(3,8)", true, k->steps == 8 && k->hits == 3);
-    euclid.addItem (euclid516, "E(5,16)", true, k->steps == 16 && k->hits == 5);
-    euclid.addItem (euclid716, "E(7,16)", true, k->steps == 16 && k->hits == 7);
-    euclid.addItem (euclid1116, "E(11,16)", true, k->steps == 16 && k->hits == 11);
+    euclid.addItem (euclidOff, "Every step", true, euclidActive && k->steps <= 1);
+    euclid.addItem (euclid38, "E(3,8)", true, euclidActive && k->steps == 8 && k->hits == 3);
+    euclid.addItem (euclid516, "E(5,16)", true, euclidActive && k->steps == 16 && k->hits == 5);
+    euclid.addItem (euclid716, "E(7,16)", true, euclidActive && k->steps == 16 && k->hits == 7);
+    euclid.addItem (euclid1116, "E(11,16)", true, euclidActive && k->steps == 16 && k->hits == 11);
+    euclid.addSeparator();
+    for (int n : { 8, 16, 32 })
+        euclid.addItem (stepModeBase + n, "Step ring, " + juce::String (n) + " steps", true, k->stepMode && k->stepCount == n);
+    if (k->stepMode)
+    {
+        euclid.addSeparator();
+        euclid.addItem (-1, "Click a step: on / off", false);
+        euclid.addItem (-2, "Drag up / down: pitch", false);
+        euclid.addItem (-3, "Shift-drag: level", false);
+        euclid.addItem (-4, "Alt-click: probability", false);
+    }
 
     juce::PopupMenu probability;
     for (int pct : { 100, 75, 50, 25 })
@@ -580,7 +806,27 @@ void FieldView::showClockMenu (int id)
 
         auto& f = safe->field;
 
+        // Picking a Euclidean pattern leaves step-ring mode.
+        if (r >= euclidOff && r <= euclid1116)
+            if (const auto* clock = f.findClock (id); clock != nullptr && clock->stepMode)
+                f.setClockStepMode (id, false, clock->stepCount);
+
         if (r == removeItem)                                    f.removeClock (id);
+        else if (r >= stepModeBase && r <= stepModeBase + 32)
+        {
+            if (const auto* clock = f.findClock (id); clock != nullptr && ! clock->stepMode)
+            {
+                // Start from the clock's current rhythm: every step on, as it was playing.
+                for (int i = 0; i < f13ld::Clock::maxSteps; ++i)
+                {
+                    auto st = clock->pattern[static_cast<std::size_t> (i)];
+                    st.on = clock->steps <= 1 || f13ld::euclidHit (i, clock->steps, clock->hits, clock->rotation);
+                    f.setClockStep (id, i, st);
+                }
+            }
+            f.setClockStepMode (id, true, r - stepModeBase);
+        }
+
         else if (r >= clockDivisionBase && r <= clockDivisionBase + 32) f.setClockDivision (id, r - clockDivisionBase);
         else if (r == euclidOff)                                f.setClockEuclid (id, 1, 1, 0);
         else if (r == euclid38)                                 f.setClockEuclid (id, 8, 3, 0);
@@ -589,6 +835,65 @@ void FieldView::showClockMenu (int id)
         else if (r == euclid1116)                               f.setClockEuclid (id, 16, 11, 0);
         else if (r >= probabilityBase && r <= probabilityBase + 100) f.setClockProbability (id, (r - probabilityBase) / 100.0);
 
+        safe->repaint();
+    });
+}
+
+void FieldView::showSweepMenu (int id)
+{
+    const auto* sw = field.findSweep (id);
+    if (sw == nullptr)
+        return;
+
+    juce::PopupMenu bars;
+    for (int b : { 1, 2, 3, 4, 8 })
+        bars.addItem (sweepBarsBase + b, juce::String (b) + (b == 1 ? " bar" : " bars"), true, sw->bars == b);
+
+    juce::PopupMenu motion;
+    motion.addItem (sweepTurn, "Turn", true, ! sw->pendulum);
+    motion.addItem (sweepPendulum, "Pendulum", true, sw->pendulum);
+    motion.addSeparator();
+    motion.addItem (sweepClockwise, "Clockwise", true, sw->clockwise);
+    motion.addItem (sweepCounter, "Counter-clockwise", true, ! sw->clockwise);
+
+    juce::PopupMenu gate;
+    gate.addItem (sweepGateShort, "Short (1/16)", true, sw->gateBeats <= 0.26);
+    gate.addItem (sweepGateMedium, "Medium (1/4)", true, sw->gateBeats > 0.26 && sw->gateBeats <= 1.01);
+    gate.addItem (sweepGateLong, "Long (1 bar)", true, sw->gateBeats > 1.01);
+
+    juce::PopupMenu menu;
+    menu.addSubMenu ("One turn", bars);
+    menu.addSubMenu ("Motion", motion);
+    menu.addSubMenu ("Note length", gate);
+    menu.addSeparator();
+    menu.addItem (removeItem, "Remove sweep");
+
+    juce::Component::SafePointer<FieldView> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options(), [safe, id] (int r)
+    {
+        if (safe == nullptr || r == 0)
+            return;
+
+        auto& f = safe->field;
+        const auto* cur = f.findSweep (id);
+        if (cur == nullptr)
+            return;
+
+        int b = cur->bars;
+        bool pendulum = cur->pendulum, clockwise = cur->clockwise;
+        double gateBeats = cur->gateBeats;
+
+        if (r == removeItem) { f.removeSweep (id); safe->repaint(); return; }
+        if (r >= sweepBarsBase && r <= sweepBarsBase + 16) b = r - sweepBarsBase;
+        if (r == sweepTurn) pendulum = false;
+        if (r == sweepPendulum) pendulum = true;
+        if (r == sweepClockwise) clockwise = true;
+        if (r == sweepCounter) clockwise = false;
+        if (r == sweepGateShort) gateBeats = 0.25;
+        if (r == sweepGateMedium) gateBeats = 1.0;
+        if (r == sweepGateLong) gateBeats = 4.0;
+
+        f.setSweepParams (id, b, pendulum, clockwise, gateBeats);
         safe->repaint();
     });
 }

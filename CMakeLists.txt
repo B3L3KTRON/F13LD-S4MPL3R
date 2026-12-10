@@ -24,6 +24,7 @@ add_library (f13ld_engine STATIC
     engine/src/FieldModel.cpp
     engine/src/Player.cpp
     engine/src/Recorder.cpp
+    engine/src/Sweep.cpp
     engine/src/SampleData.cpp
     engine/src/WavWriter.cpp)
 

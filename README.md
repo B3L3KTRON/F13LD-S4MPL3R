@@ -17,6 +17,14 @@ probability compose with them. Position is meaning.
   - a clock drives every player inside its reach; the nearest clock wins
   - drag the edge of a circle to change its reach (or scroll over it)
   - Euclidean patterns E(3,8), E(5,16), E(7,16), E(11,16) and trigger probability
+- **Step ring** (right-click empty space → Add step ring, or turn any clock into one
+  via its Pattern menu): 8, 16 or 32 steps around the clock, with locks per step
+  - click a step: on / off · drag up / down: pitch (±12 semitones) · Shift-drag: level ·
+    Alt-click: probability 100 / 75 / 50 / 25 %
+- **Radar sweep** (right-click → Add radar sweep): a line turns around its centre and plays
+  every player it passes. Angle = time: move a player around the sweep to move its note
+  - one turn = 1, 2, 3, 4 or 8 bars; turn or pendulum; clockwise or counter-clockwise
+  - note length short (1/16), medium (1/4) or long (1 bar)
 - **Players**: crossfaded loop windows that drift on every trigger, speed 1/4x to 2x,
   random sample swaps (never / rarely / sometimes / often)
 - **Engine**: sample-accurate clock ticks, click-free loop seams (equal-power
@@ -54,7 +62,8 @@ engine/     real-time core, plain C++20, no JUCE
   include/f13ld/Engine.h      audio thread: players, clocks, scheduler, limiter
   include/f13ld/FieldModel.h  message thread: positions, reach, links
   include/f13ld/Player.h      looping voice
-  include/f13ld/Clock.h       divisions, Euclid, probability
+  include/f13ld/Clock.h       divisions, Euclid, probability, step patterns with locks
+  include/f13ld/Sweep.h       radar sweep: angle to time, turn and pendulum
   include/f13ld/SpscQueue.h   lock-free command queue
 app/        JUCE application (UI, audio device, file loading)
 tests/      engine tests

@@ -4,6 +4,7 @@
 #include "Commands.h"
 #include "Effects.h"
 #include "Player.h"
+#include "Sweep.h"
 #include "SampleData.h"
 #include "SpscQueue.h"
 
@@ -27,6 +28,7 @@ class Engine
 public:
     static constexpr int maxPlayers = 64;
     static constexpr int maxClocks = 16;
+    static constexpr int maxSweeps = 8;
     static constexpr int maxPoolSlots = SamplePool::maxSlots;
     static constexpr int maxEventsPerBlock = 512;
     static constexpr int maxLinks = 128;
@@ -94,6 +96,7 @@ private:
 
     std::array<Player, maxPlayers> players;
     std::array<Clock, maxClocks> clocks;
+    std::array<Sweep, maxSweeps> sweeps;
     std::array<const SampleData*, maxPoolSlots> poolSlots {};
     int poolCount = 0;
 
