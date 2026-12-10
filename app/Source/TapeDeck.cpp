@@ -2,8 +2,9 @@
 
 #include <cmath>
 
-TapeDeck::TapeDeck (f13ld::Recorder& r) : recorder (r)
+TapeDeck::TapeDeck (f13ld::Recorder& r, f13ld::StemRecorder& st) : recorder (r), stems (st)
 {
+    recButton.addMouseListener (this, false); // right-click on REC: master only or stems
     addAndMakeVisible (recButton);
     addAndMakeVisible (keepButton);
 
@@ -11,7 +12,7 @@ TapeDeck::TapeDeck (f13ld::Recorder& r) : recorder (r)
     recButton.onClick = [this] { toggleRecording(); };
     keepButton.onClick = [this] { showKeepMenu(); };
 
-    recButton.setTooltip ("Record the output to a WAV file");
+    recButton.setTooltip ("Record the output to a WAV file. Right-click: record every player as stems");
     keepButton.setTooltip ("Keep the last seconds, even if you were not recording");
     setTooltip ("Click the cassette to open the recordings folder");
 
@@ -23,6 +24,11 @@ TapeDeck::~TapeDeck()
     stopTimer();
     if (recorder.isRecording())
         recorder.stopRecording();
+    if (stems.isRecording())
+    {
+        if (onStemsStopping) onStemsStopping();
+        stems.stop();
+    }
 }
 
 void TapeDeck::setTheme (const Theme& t)
@@ -50,8 +56,55 @@ juce::String TapeDeck::formatTime (double seconds)
     return juce::String (s / 60).paddedLeft ('0', 2) + ":" + juce::String (s % 60).paddedLeft ('0', 2);
 }
 
+void TapeDeck::showRecMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem (1, "Record the master", ! isAnyRecording(), ! stemsMode);
+    menu.addItem (2, "Record stems: every player, returns, master", ! isAnyRecording(), stemsMode);
+
+    juce::Component::SafePointer<TapeDeck> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&recButton), [safe] (int r)
+    {
+        if (safe == nullptr || r == 0)
+            return;
+        safe->stemsMode = r == 2;
+        safe->repaint();
+        if (safe->onMessage)
+            safe->onMessage (safe->stemsMode ? "REC records stems" : "REC records the master");
+    });
+}
+
 void TapeDeck::toggleRecording()
 {
+    if (stems.isRecording())
+    {
+        lastTakeSeconds = stems.recordedSeconds();
+        if (onStemsStopping) onStemsStopping();
+        stems.stop();
+
+        if (onMessage)
+            onMessage ("Saved " + juce::String (stems.filesWritten()) + " stems in " + stemsFolder.getFileName()
+                       + "  (" + formatTime (lastTakeSeconds) + ")");
+        repaint();
+        return;
+    }
+
+    if (stemsMode && ! recorder.isRecording())
+    {
+        stemsFolder = recordingsFolder().getNonexistentChildFile (
+            "F13LD stems " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S"), {}, false);
+        stemsFolder.createDirectory();
+
+        if (stems.start (stemsFolder.getFullPathName().toStdString(), recorder.getSampleRate()))
+        {
+            lastTakeSeconds = 0.0;
+            if (onStemsStarted) onStemsStarted();
+            if (onMessage) onMessage ("Recording stems to " + stemsFolder.getFileName());
+        }
+        repaint();
+        return;
+    }
+
     if (recorder.isRecording())
     {
         const juce::File file (recorder.currentPath());
@@ -110,7 +163,7 @@ void TapeDeck::keepLast (double seconds)
 
 void TapeDeck::timerCallback()
 {
-    if (recorder.isRecording())
+    if (isAnyRecording())
     {
         reelAngle += 0.12f;
         ++blink;
@@ -130,13 +183,21 @@ void TapeDeck::resized()
 
 void TapeDeck::mouseUp (const juce::MouseEvent& e)
 {
+    if (e.eventComponent == &recButton)
+    {
+        if (e.mods.isPopupMenu())
+            showRecMenu();
+        return;
+    }
+
     if (cassetteArea.contains (e.position))
         recordingsFolder().revealToUser();
 }
 
 void TapeDeck::paint (juce::Graphics& g)
 {
-    const bool rec = recorder.isRecording();
+    const bool rec = isAnyRecording();
+    recButton.setButtonText (stemsMode ? "STEMS" : "REC");
     recButton.setColour (juce::TextButton::buttonColourId, rec ? theme.accent : theme.background);
     recButton.setColour (juce::TextButton::textColourOffId, rec ? theme.background : theme.ink);
 
@@ -148,7 +209,7 @@ void TapeDeck::paint (juce::Graphics& g)
 
 void TapeDeck::drawCassette (juce::Graphics& g, juce::Rectangle<float> body)
 {
-    const bool rec = recorder.isRecording();
+    const bool rec = isAnyRecording();
     const float line = 1.1f;
 
     // Shell
@@ -161,7 +222,7 @@ void TapeDeck::drawCassette (juce::Graphics& g, juce::Rectangle<float> body)
     g.setColour (theme.quiet);
     g.drawLine (strip.getX(), strip.getBottom(), strip.getRight(), strip.getBottom(), 0.8f);
 
-    const double seconds = rec ? recorder.recordedSeconds() : lastTakeSeconds;
+    const double seconds = rec ? (stems.isRecording() ? stems.recordedSeconds() : recorder.recordedSeconds()) : lastTakeSeconds;
     g.setFont (juce::FontOptions (juce::jmax (8.0f, strip.getHeight() * 0.78f)));
     g.setColour (theme.ink);
     g.drawText (formatTime (seconds), strip, juce::Justification::centred);

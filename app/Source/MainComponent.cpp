@@ -80,6 +80,8 @@ MainComponent::MainComponent()
 
     addAndMakeVisible (tapeDeck);
     tapeDeck.onMessage = [this] (const juce::String& m) { showMessage (m); };
+    tapeDeck.onStemsStarted = [this] { engine.setStemSink (&stems); };
+    tapeDeck.onStemsStopping = [this] { engine.setStemSink (nullptr); };
 
     playButton.setClickingTogglesState (true);
     playButton.onClick = [this]
@@ -155,6 +157,7 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     stopTimer();
+    engine.setStemSink (nullptr);
     shutdownAudio();
 }
 
@@ -416,6 +419,12 @@ void MainComponent::showMessage (const juce::String& text)
 
 void MainComponent::timerCallback()
 {
+    // Stem files are named after the sample each player plays.
+    if (stems.isRecording())
+        for (const auto& p : field.getPlayers())
+            if (const auto* sample = pool.get (p.sampleSlot))
+                stems.setTrackName (p.id, sample->name);
+
     advanceMorph();
     updateSyncState();
 

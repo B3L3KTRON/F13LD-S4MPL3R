@@ -107,6 +107,7 @@ private:
     f13ld::FieldModel field { engine, static_cast<std::uint64_t> (juce::Time::currentTimeMillis()) };
 
     f13ld::Recorder recorder { 180.0, 8.0 }; // 3 min retro buffer, 8 s disk FIFO
+    f13ld::StemRecorder stems;
 
     juce::AudioFormatManager formats;
 
@@ -115,7 +116,7 @@ private:
     FieldView fieldView { field, engine, pool };
     SampleShelf shelf { pool };
 
-    TapeDeck tapeDeck { recorder };
+    TapeDeck tapeDeck { recorder, stems };
     juce::TooltipWindow tooltips { this, 600 };
 
     SnapshotBar snapshotBar;

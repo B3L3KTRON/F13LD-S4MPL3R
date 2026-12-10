@@ -3,6 +3,7 @@
 #include "Theme.h"
 
 #include <f13ld/Recorder.h>
+#include <f13ld/StemRecorder.h>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -22,7 +23,13 @@ class TapeDeck : public juce::Component,
                  private juce::Timer
 {
 public:
-    explicit TapeDeck (f13ld::Recorder& recorder);
+    TapeDeck (f13ld::Recorder& recorder, f13ld::StemRecorder& stems);
+
+    /** Stems mode: REC writes every player, the returns and the master into
+        one folder. The owner connects and disconnects the engine. */
+    std::function<void()> onStemsStarted, onStemsStopping;
+    bool isStemsMode() const noexcept { return stemsMode; }
+    bool isAnyRecording() const noexcept { return recorder.isRecording() || stems.isRecording(); }
     ~TapeDeck() override;
 
     void setTheme (const Theme& t);
@@ -52,6 +59,10 @@ private:
     static juce::String formatTime (double seconds);
 
     f13ld::Recorder& recorder;
+    f13ld::StemRecorder& stems;
+    bool stemsMode = false;
+    juce::File stemsFolder;
+    void showRecMenu();
     Theme theme = allThemes()[0];
 
     juce::TextButton recButton { "REC" }, keepButton { "KEEP" };

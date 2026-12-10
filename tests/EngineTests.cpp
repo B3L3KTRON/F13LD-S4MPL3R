@@ -5,12 +5,14 @@
 #include "f13ld/Euclid.h"
 #include "f13ld/FieldModel.h"
 #include "f13ld/Recorder.h"
+#include "f13ld/StemRecorder.h"
 #include "f13ld/SpscQueue.h"
 #include "f13ld/Sweep.h"
 
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <filesystem>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -780,6 +782,58 @@ int main()
         CHECK (std::abs (rig.engine.currentTempo() - 100.0) < 1.0e-9);
         CHECK (std::abs (rig.engine.beatPosition() - beat) < 0.01);
         CHECK (allFinite (l));
+    });
+
+
+    run ("stems: one aligned file per sounding player, plus returns and master", []
+    {
+        namespace fs = std::filesystem;
+        const fs::path folder = "/tmp/f13ld_stems_test";
+        fs::remove_all (folder);
+        fs::create_directories (folder);
+
+        Rig rig;
+        const int slot = rig.addSample (makeSine (220.0, 2.0));
+        rig.field.setPlaying (true);
+        rig.field.addPlayer (0.3, 0.5, slot);              // sounds (clock below)
+        rig.field.addPlayer (0.5, 0.5, slot);              // sounds
+        rig.field.addPlayer (0.95, 0.05, slot);            // out of reach: silent
+        rig.field.addClock (0.4, 0.5, 8);
+        rig.field.addZone (0.4, 0.5, FxType::reverb);
+        render (rig.engine, 0.05);                         // settle commands first
+
+        StemRecorder stems;
+        CHECK (stems.start (folder.string(), 48000.0));
+        stems.setTrackName (0, "sine/one");                // odd characters get cleaned
+        rig.engine.setStemSink (&stems);
+        auto out = render (rig.engine, 1.5);
+        rig.engine.setStemSink (nullptr);
+        stems.stop();
+
+        std::vector<fs::path> files;
+        for (const auto& e : fs::directory_iterator (folder))
+            files.push_back (e.path());
+
+        CHECK (files.size() == 4); // 2 players, returns, master
+        CHECK (stems.droppedFrames() == 0);
+
+        const auto expectedBytes = 44 + out.l.size() * 8;
+        for (const auto& f : files)
+            CHECK (fs::file_size (f) == expectedBytes);
+
+        CHECK (fs::exists (folder / "01 player sine_one.wav"));
+
+        // The master stem is exactly what was heard.
+        std::ifstream m (folder / "00 master.wav", std::ios::binary);
+        std::vector<char> bytes ((std::istreambuf_iterator<char> (m)), std::istreambuf_iterator<char>());
+        bool same = bytes.size() == expectedBytes;
+        for (std::size_t i = 0; same && i < out.l.size(); i += 997)
+        {
+            float l = 0.0f;
+            std::memcpy (&l, bytes.data() + 44 + i * 8, 4);
+            same = l == out.l[i];
+        }
+        CHECK (same);
     });
 
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures, failures == 1 ? "" : "s");

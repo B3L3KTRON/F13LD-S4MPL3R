@@ -389,6 +389,8 @@ void Engine::processBlock (float* outL, float* outR, int numSamples, float& peak
 
     renderSegment (pos, numSamples - pos);
 
+    StemSink* stems = stemSink.load (std::memory_order_acquire);
+
     // 3. Per-player inserts (filters, crush), sends, and the dry mix.
     sendDelayL.fill (0.0f); sendDelayR.fill (0.0f);
     sendReverbL.fill (0.0f); sendReverbR.fill (0.0f);
@@ -403,6 +405,9 @@ void Engine::processBlock (float* outL, float* outR, int numSamples, float& peak
         fx[i].process (l, r, numSamples, sampleRate,
                        sendDelayL.data(), sendDelayR.data(), sendReverbL.data(), sendReverbR.data());
 
+        if (stems != nullptr)
+            stems->pushTrack (static_cast<int> (i), l, r, numSamples);
+
         for (int k = 0; k < numSamples; ++k)
         {
             outL[k] += l[k];
@@ -411,9 +416,20 @@ void Engine::processBlock (float* outL, float* outR, int numSamples, float& peak
     }
 
     // 4. Shared buses: always run, so tails ring out after players leave a zone.
-    delay.process (sendDelayL.data(), sendDelayR.data(), outL, outR, numSamples,
+    std::fill_n (returnL.data(), numSamples, 0.0f);
+    std::fill_n (returnR.data(), numSamples, 0.0f);
+    delay.process (sendDelayL.data(), sendDelayR.data(), returnL.data(), returnR.data(), numSamples,
                    delayBeats * samplesPerBeat, delayFeedback, delayWet);
-    reverb.process (sendReverbL.data(), sendReverbR.data(), outL, outR, numSamples, reverbWet);
+    reverb.process (sendReverbL.data(), sendReverbR.data(), returnL.data(), returnR.data(), numSamples, reverbWet);
+
+    for (int k = 0; k < numSamples; ++k)
+    {
+        outL[k] += returnL[static_cast<std::size_t> (k)];
+        outR[k] += returnR[static_cast<std::size_t> (k)];
+    }
+
+    if (stems != nullptr)
+        stems->pushTrack (StemRecorder::returnsTrack, returnL.data(), returnR.data(), numSamples);
 
     // 5. Master gain and soft limiter (ceiling -1 dBFS, no hard clipping).
     for (int k = 0; k < numSamples; ++k)
@@ -424,6 +440,12 @@ void Engine::processBlock (float* outL, float* outR, int numSamples, float& peak
         outL[k] = ceiling * std::tanh (outL[k] * g / ceiling);
         outR[k] = ceiling * std::tanh (outR[k] * g / ceiling);
         peak = std::max (peak, std::max (std::abs (outL[k]), std::abs (outR[k])));
+    }
+
+    if (stems != nullptr)
+    {
+        stems->pushTrack (StemRecorder::masterTrack, outL, outR, numSamples);
+        stems->endBlock (numSamples);
     }
 
     if (playing)

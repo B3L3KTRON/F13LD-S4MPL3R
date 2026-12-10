@@ -27,6 +27,7 @@ add_library (f13ld_engine STATIC
     engine/src/Recorder.cpp
     engine/src/Sweep.cpp
     engine/src/SampleData.cpp
+    engine/src/StemRecorder.cpp
     engine/src/WavWriter.cpp)
 
 target_include_directories (f13ld_engine PUBLIC engine/include)

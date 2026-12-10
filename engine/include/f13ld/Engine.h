@@ -7,6 +7,7 @@
 #include "Sweep.h"
 #include "SampleData.h"
 #include "SpscQueue.h"
+#include "StemRecorder.h"
 
 #include <array>
 #include <atomic>
@@ -68,6 +69,10 @@ public:
         are ignored, so nothing triggers twice. */
     void setExternalTransport (double beatAtBlockStart, double bpm) noexcept;
 
+    /** Tracks for stem recording (players after their effects, returns, master).
+        Set from any thread; the sink must outlive the engine or be reset first. */
+    void setStemSink (StemSink* sink) noexcept { stemSink.store (sink, std::memory_order_release); }
+
     /** Current tempo of the engine (follows an external clock when one is set). */
     double currentTempo() const noexcept { return tempoValue.load (std::memory_order_relaxed); }
 
@@ -113,6 +118,8 @@ private:
     std::array<PlayerFx, maxPlayers> fx {};
     std::vector<float> playerBuffers;                       // maxPlayers x 2 x blockSize
     std::array<float, blockSize> sendDelayL {}, sendDelayR {}, sendReverbL {}, sendReverbR {};
+    std::atomic<StemSink*> stemSink { nullptr };
+    std::array<float, blockSize> returnL {}, returnR {};
     PingPongDelay delay;
     Reverb reverb;
     std::array<std::atomic<float>, maxPlayers * fxCount> fxMeters {};
