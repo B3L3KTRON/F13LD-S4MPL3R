@@ -1,10 +1,24 @@
 #include "SampleShelf.h"
 
+#include <algorithm>
+
 namespace
 {
     constexpr int tileSize = 72;
     constexpr int tileGap = 10;
-    constexpr int headerHeight = 34;
+    constexpr int headerHeight = 60;
+
+    juce::String describe (const f13ld::SampleData& s)
+    {
+        juce::String t = juce::String::fromUTF8 (s.name.c_str()) + "  (" + juce::String (s.durationSeconds(), 2) + " s)";
+        t << "\nBrightness " << juce::roundToInt (s.brightnessHz) << " Hz";
+        t << ",  loudness " << juce::String (s.loudnessDb, 1) << " dB";
+        t << ",  " << (s.noisiness > 0.3 ? "noisy" : (s.noisiness > 0.1 ? "mixed" : "tonal"));
+        if (s.sliceEnd > s.sliceStart)
+            t << "\nSlice " << juce::String (s.sliceStart, 2) << " - " << juce::String (s.sliceEnd, 2) << " s";
+        t << "\nDrag into the field";
+        return t;
+    }
 }
 
 //==============================================================================
@@ -14,10 +28,10 @@ class SampleShelf::Tile : public juce::Component,
 public:
     Tile (SampleShelf& s, int slotIndex, const f13ld::SampleData* sample)
         : shelf (s), slot (slotIndex), sigil (makeSigil (sample)),
-          name (sample != nullptr ? juce::String::fromUTF8 (sample->name.c_str()) : juce::String()),
-          seconds (sample != nullptr ? sample->durationSeconds() : 0.0)
+          name (sample != nullptr ? juce::String::fromUTF8 (sample->name.c_str()) : juce::String())
     {
-        setTooltip (name + "  (" + juce::String (seconds, 1) + " s)\nDrag into the field");
+        if (sample != nullptr)
+            setTooltip (describe (*sample));
         setMouseCursor (juce::MouseCursor::DraggingHandCursor);
     }
 
@@ -72,7 +86,6 @@ private:
     const int slot;
     juce::Path sigil;
     juce::String name;
-    double seconds;
     bool hover = false;
 };
 
@@ -97,6 +110,21 @@ public:
 SampleShelf::SampleShelf (f13ld::SamplePool& p) : pool (p), content (std::make_unique<Content>())
 {
     viewport.setViewedComponent (content.get(), false);
+    content->addMouseListener (this, false);   // right-click anywhere on the shelf
+    viewport.addMouseListener (this, false);
+
+    for (auto* b : { &sliceToggle, &sortToggle })
+    {
+        b->setClickingTogglesState (true);
+        addAndMakeVisible (b);
+    }
+    sliceToggle.setTooltip ("SLICE on: files you drop are cut at their attacks into several samples");
+    sortToggle.setTooltip ("Sort the shelf by name (A-Z), or by tone from dark to bright (TONE)");
+    sortToggle.onClick = [this]
+    {
+        sortToggle.setButtonText (sortToggle.getToggleState() ? "TONE" : "A-Z");
+        refresh();
+    };
     viewport.setScrollBarsShown (true, false);
     viewport.setScrollBarThickness (6);
     addAndMakeVisible (viewport);
@@ -120,39 +148,87 @@ void SampleShelf::refresh()
         content->removeChildComponent (t.get());
     content->tiles.clear();
 
+    std::vector<int> order;
     for (int slot = 0; slot < pool.size(); ++slot)
-        if (const auto* sample = pool.get (slot))
-        {
-            auto tile = std::make_unique<Tile> (*this, slot, sample);
-            content->addAndMakeVisible (*tile);
-            content->tiles.push_back (std::move (tile));
-        }
+        if (pool.get (slot) != nullptr)
+            order.push_back (slot);
+
+    // By brightness (dark to bright), or by name: a simple timbre map.
+    const bool byBrightness = sortToggle.getToggleState();
+    std::stable_sort (order.begin(), order.end(), [this, byBrightness] (int a, int b)
+    {
+        const auto* sa = pool.get (a);
+        const auto* sb = pool.get (b);
+        return byBrightness ? sa->brightnessHz < sb->brightnessHz : sa->name < sb->name;
+    });
+
+    for (int slot : order)
+    {
+        auto tile = std::make_unique<Tile> (*this, slot, pool.get (slot));
+        content->addAndMakeVisible (*tile);
+        content->tiles.push_back (std::move (tile));
+    }
 
     resized();
     repaint();
 }
 
+void SampleShelf::mouseUp (const juce::MouseEvent& e)
+{
+    if (! e.mods.isPopupMenu())
+        return;
+
+    juce::PopupMenu menu;
+    menu.addItem (1, "Add samples...");
+    menu.addItem (2, "Cut files at their attacks (SLICE)", true, isSliceMode());
+
+    juce::Component::SafePointer<SampleShelf> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options(), [safe] (int r)
+    {
+        if (safe == nullptr)
+            return;
+        if (r == 1 && safe->onAddFiles)
+            safe->onAddFiles();
+        if (r == 2)
+            safe->sliceToggle.setToggleState (! safe->isSliceMode(), juce::sendNotification);
+    });
+}
+
+void SampleShelf::setPending (int count)
+{
+    if (count != pending)
+    {
+        pending = count;
+        repaint();
+    }
+}
+
 void SampleShelf::resized()
 {
     auto r = getLocalBounds();
-    r.removeFromTop (headerHeight);
+    auto header = r.removeFromTop (headerHeight).reduced (6, 0);
+    header.removeFromTop (30);
+    sliceToggle.setBounds (header.removeFromLeft (header.getWidth() / 2).reduced (1, 4));
+    sortToggle.setBounds (header.reduced (1, 4));
     viewport.setBounds (r);
 
     const int count = static_cast<int> (content->tiles.size());
     content->setSize (viewport.getWidth() - viewport.getScrollBarThickness(), tileGap + count * (tileSize + tileGap));
+    content->resized(); // lay out new tiles even when the size did not change
 }
 
 void SampleShelf::paint (juce::Graphics& g)
 {
     g.fillAll (theme.background);
 
-    auto header = getLocalBounds().removeFromTop (headerHeight).reduced (10, 0);
+    auto header = getLocalBounds().removeFromTop (30).reduced (10, 0);
     g.setColour (theme.ink);
     g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
     g.drawText ("SAMPLES", header, juce::Justification::centredLeft);
     g.setColour (theme.quiet);
     g.setFont (juce::FontOptions (11.0f));
-    g.drawText (juce::String (content->tiles.size()), header, juce::Justification::centredRight);
+    g.drawText (pending > 0 ? "+" + juce::String (pending) + "..." : juce::String (content->tiles.size()),
+                header, juce::Justification::centredRight);
 
     if (content->tiles.empty())
     {

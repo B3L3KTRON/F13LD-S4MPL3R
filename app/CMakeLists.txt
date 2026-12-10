@@ -17,7 +17,8 @@ target_sources (F13LD_S4MPL3R PRIVATE
     Source/MainSession.cpp
     Source/MainMidi.cpp
     Source/MidiSync.cpp
-    Source/LinkSync.cpp)
+    Source/LinkSync.cpp
+    Source/SampleLoader.cpp)
 
 target_compile_definitions (F13LD_S4MPL3R PRIVATE
     JUCE_WEB_BROWSER=0
@@ -38,3 +39,27 @@ target_link_libraries (F13LD_S4MPL3R
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+# --- App-level tests (sessions, loader), console app ----------------------------
+if (F13LD_BUILD_TESTS)
+    juce_add_console_app (f13ld_app_tests PRODUCT_NAME "f13ld_app_tests")
+
+    target_sources (f13ld_app_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/tests/AppTests.cpp
+        Source/Session.cpp
+        Source/SampleLoader.cpp)
+
+    target_compile_definitions (f13ld_app_tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
+
+    target_link_libraries (f13ld_app_tests
+        PRIVATE
+            f13ld_engine
+            juce::juce_audio_formats
+            juce::juce_events
+            juce::juce_gui_basics
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+
+    add_test (NAME app COMMAND f13ld_app_tests)
+endif()

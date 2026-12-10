@@ -19,6 +19,7 @@ option (F13LD_WITH_LINK   "Build with Ableton Link (GPLv2+ or Ableton's propriet
 
 # --- Engine: plain C++20, no JUCE, testable anywhere ---------------------------
 add_library (f13ld_engine STATIC
+    engine/src/Analysis.cpp
     engine/src/Clock.cpp
     engine/src/Effects.cpp
     engine/src/Engine.cpp

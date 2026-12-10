@@ -20,6 +20,11 @@ struct SampleData
     std::string path;      // source file, for sessions
     double sliceStart = 0.0, sliceEnd = 0.0; // seconds in the source file when this is a slice
 
+    // Timbre (see Analysis.h), filled in by the loader
+    double brightnessHz = 0.0;
+    double loudnessDb = -120.0;
+    double noisiness = 0.0;
+
     std::size_t length() const noexcept { return left.size(); }
     double durationSeconds() const noexcept { return sampleRate > 0.0 ? static_cast<double> (length()) / sampleRate : 0.0; }
 

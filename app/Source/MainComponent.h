@@ -3,6 +3,7 @@
 #include "FieldView.h"
 #include "LinkSync.h"
 #include "MidiSync.h"
+#include "SampleLoader.h"
 #include "SampleShelf.h"
 #include "Session.h"
 #include "SnapshotBar.h"
@@ -16,6 +17,8 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include <map>
+#include <optional>
 #include <vector>
 
 class MainComponent : public juce::AudioAppComponent,
@@ -52,17 +55,14 @@ public:
 
 private:
     void timerCallback() override;
-    void placeFiles (const juce::StringArray& paths, juce::Point<double> centre);
+    /** Loads files and folders in the background; places players at `placeAt` if given. */
+    void loadAsync (const juce::StringArray& paths, std::optional<juce::Point<double>> placeAt);
+    std::vector<int> addToPool (const std::vector<f13ld::SampleRef>& samples);
 
-    /** Reads a file into the pool on the message thread. Returns the slot or -1.
-        v1 skeleton: a background loader thread with slicing and analysis follows. */
-    int loadIntoPool (const juce::File& file);
 
     void applyTheme (int index);
     void randomiseField();
     void removeSample (int slot);
-    /** Loads files and folders into the pool. Returns the new slots. */
-    std::vector<int> loadFiles (const juce::StringArray& paths);
     void showMessage (const juce::String& text);
     void showAudioSettings();
     void setupSlider (juce::Slider& s, juce::Label& l, const juce::String& name);
@@ -99,8 +99,7 @@ private:
     void showMidiMenu();
     void updateSyncState();
 
-    /** Loads a file (or a region of it, in seconds) into the pool. Returns the slot or -1. */
-    int loadIntoPool (const juce::File& file, double sliceStart, double sliceEnd);
+    void finishSessionLoad (const SessionData& session, const std::map<int, int>& slotMap, const juce::StringArray& missing);
 
     f13ld::Engine engine;
     f13ld::SamplePool pool;
@@ -110,6 +109,8 @@ private:
     f13ld::StemRecorder stems;
 
     juce::AudioFormatManager formats;
+    SampleLoader loader { formats };
+    int placeCounter = 0;
 
     std::vector<float> scratchL, scratchR;
 

@@ -1,5 +1,6 @@
 // Engine tests: no framework, so they build and run anywhere the engine does.
 
+#include "f13ld/Analysis.h"
 #include "f13ld/Clock.h"
 #include "f13ld/Engine.h"
 #include "f13ld/Euclid.h"
@@ -834,6 +835,62 @@ int main()
             same = l == out.l[i];
         }
         CHECK (same);
+    });
+
+
+    run ("analysis: brightness, loudness and noisiness", []
+    {
+        const double rate = 48000.0;
+        std::vector<float> sine (96000), noise (96000);
+        Rng r (9);
+        for (std::size_t i = 0; i < sine.size(); ++i)
+        {
+            sine[i] = 0.5f * static_cast<float> (std::sin (2.0 * 3.14159265358979 * 1000.0 * static_cast<double> (i) / rate));
+            noise[i] = 0.3f * static_cast<float> (r.range (-1.0, 1.0));
+        }
+
+        const auto s = analyse (sine.data(), sine.size(), rate);
+        const auto n = analyse (noise.data(), noise.size(), rate);
+        std::printf ("    sine: %.0f Hz, %.1f dB, flat %.3f | noise: %.0f Hz, flat %.3f\n",
+                     s.brightnessHz, s.loudnessDb, s.noisiness, n.brightnessHz, n.noisiness);
+
+        CHECK (std::abs (s.brightnessHz - 1000.0) < 80.0);
+        CHECK (std::abs (s.loudnessDb - -9.03) < 0.3);
+        CHECK (s.noisiness < 0.05);
+        CHECK (n.noisiness > 0.5);
+        CHECK (n.brightnessHz > 8000.0);
+    });
+
+    run ("onsets and slices land on the attacks", []
+    {
+        // Six decaying noise hits, 0.3 s apart, after 0.1 s of silence.
+        const double rate = 48000.0;
+        std::vector<float> x (static_cast<std::size_t> (2.0 * rate), 0.0f);
+        Rng r (3);
+        std::vector<std::size_t> hits;
+        for (int k = 0; k < 6; ++k)
+        {
+            const auto at = static_cast<std::size_t> ((0.1 + 0.3 * k) * rate);
+            hits.push_back (at);
+            for (std::size_t i = 0; i < static_cast<std::size_t> (0.2 * rate); ++i)
+                x[at + i] = static_cast<float> (r.range (-0.6, 0.6) * std::exp (-static_cast<double> (i) / (0.03 * rate)));
+        }
+
+        const auto onsets = detectOnsets (x.data(), x.size(), rate);
+        int found = 0;
+        for (auto h : hits)
+            for (auto o : onsets)
+                if (std::llabs (static_cast<long long> (o) - static_cast<long long> (h)) < static_cast<long long> (0.012 * rate))
+                {
+                    ++found;
+                    break;
+                }
+
+        const auto slices = sliceAtOnsets (x.data(), x.size(), rate);
+        std::printf ("    %zu onsets, %d of 6 hits found, %zu slices\n", onsets.size(), found, slices.size());
+        CHECK (found == 6);
+        CHECK (slices.size() == 6);
+        CHECK (! slices.empty() && std::llabs (static_cast<long long> (slices.front().start) - static_cast<long long> (hits.front())) < static_cast<long long> (0.012 * rate));
     });
 
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures, failures == 1 ? "" : "s");

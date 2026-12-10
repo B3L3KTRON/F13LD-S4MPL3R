@@ -16,6 +16,21 @@ MainComponent::MainComponent()
 
     addAndMakeVisible (fieldView);
     addAndMakeVisible (shelf);
+    shelf.onAddFiles = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Add samples", juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                       formats.getWildcardForAllFormats());
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::canSelectMultipleItems,
+                              [this] (const juce::FileChooser& fc)
+                              {
+                                  juce::StringArray paths;
+                                  for (const auto& f : fc.getResults())
+                                      paths.add (f.getFullPathName());
+                                  if (! paths.isEmpty())
+                                      loadAsync (paths, std::nullopt);
+                              });
+    };
     shelf.onRemove = [this] (int slot)
     {
         pushUndo();
@@ -229,50 +244,6 @@ void MainComponent::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
 void MainComponent::releaseResources() {}
 
 //==============================================================================
-int MainComponent::loadIntoPool (const juce::File& file)
-{
-    return loadIntoPool (file, 0.0, 0.0);
-}
-
-int MainComponent::loadIntoPool (const juce::File& file, double sliceStart, double sliceEnd)
-{
-    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
-
-    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
-        return -1;
-
-    const bool isSlice = sliceEnd > sliceStart;
-    const auto first = isSlice ? static_cast<juce::int64> (sliceStart * reader->sampleRate) : 0;
-    const auto last = isSlice ? juce::jmin (reader->lengthInSamples, static_cast<juce::int64> (sliceEnd * reader->sampleRate))
-                              : reader->lengthInSamples;
-    const auto frames = static_cast<int> (juce::jmin<juce::int64> (last - first,
-                                                                   static_cast<juce::int64> (reader->sampleRate * maxSampleSeconds)));
-    if (frames <= 0)
-        return -1;
-
-    const int channels = juce::jmin (2, static_cast<int> (reader->numChannels));
-
-    juce::AudioBuffer<float> buffer (channels, frames);
-    reader->read (&buffer, 0, frames, first, true, channels > 1);
-
-    std::vector<float> left (buffer.getReadPointer (0), buffer.getReadPointer (0) + frames);
-    std::vector<float> right;
-    if (channels > 1)
-        right.assign (buffer.getReadPointer (1), buffer.getReadPointer (1) + frames);
-
-    auto name = file.getFileNameWithoutExtension();
-    auto data = std::make_shared<f13ld::SampleData> (*f13ld::SampleData::fromChannels (
-        std::move (left), std::move (right), reader->sampleRate, name.toStdString(), file.getFullPathName().toStdString()));
-    data->sliceStart = isSlice ? sliceStart : 0.0;
-    data->sliceEnd = isSlice ? sliceEnd : 0.0;
-
-    const int slot = pool.add (data);
-    if (slot >= 0)
-        field.setPoolSlot (slot, pool.get (slot));
-
-    return slot;
-}
-
 void MainComponent::mouseUp (const juce::MouseEvent& e)
 {
     // Right-click on the MIDI button opens its menu.
@@ -293,31 +264,70 @@ bool MainComponent::isInterestedInFileDrag (const juce::StringArray& files)
     return false;
 }
 
-std::vector<int> MainComponent::loadFiles (const juce::StringArray& paths)
+std::vector<int> MainComponent::addToPool (const std::vector<f13ld::SampleRef>& samples)
 {
     std::vector<int> slots;
-
-    for (const auto& path : paths)
+    for (const auto& sample : samples)
     {
-        const juce::File file (path);
-
-        // A dropped folder brings in every audio file inside it.
-        juce::Array<juce::File> candidates;
-        if (file.isDirectory())
-            candidates = file.findChildFiles (juce::File::findFiles, true, formats.getWildcardForAllFormats());
-        else
-            candidates.add (file);
-
-        for (const auto& f : candidates)
+        const int slot = pool.add (sample);
+        if (slot >= 0)
         {
-            const int slot = loadIntoPool (f);
-            if (slot >= 0)
-                slots.push_back (slot);
+            field.setPoolSlot (slot, pool.get (slot));
+            slots.push_back (slot);
         }
     }
-
     shelf.refresh();
     return slots;
+}
+
+void MainComponent::loadAsync (const juce::StringArray& paths, std::optional<juce::Point<double>> placeAt)
+{
+    // A dropped folder brings in every audio file inside it.
+    juce::Array<juce::File> files;
+    for (const auto& path : paths)
+    {
+        const juce::File f (path);
+        if (f.isDirectory())
+            files.addArray (f.findChildFiles (juce::File::findFiles, true, formats.getWildcardForAllFormats()));
+        else
+            files.add (f);
+    }
+
+    placeCounter = 0;
+    const bool slice = shelf.isSliceMode();
+
+    for (const auto& f : files)
+    {
+        loader.load ({ f, 0.0, 0.0, slice }, [this, placeAt] (std::vector<f13ld::SampleRef> samples, const juce::String& error)
+        {
+            if (samples.empty())
+            {
+                showMessage (error);
+                return;
+            }
+
+            const auto slots = addToPool (samples);
+
+            if (placeAt && ! slots.empty())
+            {
+                // A sliced file places up to four of its slices, spread over the file.
+                const std::size_t count = std::min<std::size_t> (slots.size(), 4);
+                for (std::size_t k = 0; k < count; ++k)
+                {
+                    const int slot = slots[k * slots.size() / count];
+                    const double angle = placeCounter * 2.4;
+                    const double r = placeCounter == 0 ? 0.0 : 0.08 + 0.012 * placeCounter;
+                    field.addPlayer (placeAt->x + r * std::cos (angle) / field.getAspectRatio(), placeAt->y + r * std::sin (angle), slot);
+                    ++placeCounter;
+                }
+            }
+
+            if (samples.size() > 1)
+                showMessage (juce::String (samples.size()) + " slices from " + juce::String::fromUTF8 (samples.front()->path.c_str()).fromLastOccurrenceOf ("/", false, false));
+
+            fieldView.repaint();
+        });
+    }
 }
 
 void MainComponent::filesDropped (const juce::StringArray& files, int x, int y)
@@ -330,18 +340,16 @@ void MainComponent::filesDropped (const juce::StringArray& files, int x, int y)
             return;
         }
 
-    pushUndo();
-
     // On the shelf: park only. On the field: park and place.
     if (shelf.getBounds().contains (x, y))
     {
-        const auto slots = loadFiles (files);
-        showMessage (juce::String (slots.size()) + (slots.size() == 1 ? " sample" : " samples") + " on the shelf");
+        loadAsync (files, std::nullopt);
         return;
     }
 
+    pushUndo();
     const auto dropPoint = fieldView.getLocalPoint (this, juce::Point<int> (x, y)).toFloat();
-    placeFiles (files, fieldView.toField (dropPoint));
+    loadAsync (files, fieldView.toField (dropPoint));
 }
 
 void MainComponent::openFiles (const juce::StringArray& paths)
@@ -354,24 +362,7 @@ void MainComponent::openFiles (const juce::StringArray& paths)
             return;
         }
 
-    placeFiles (paths, { 0.5, 0.5 });
-}
-
-void MainComponent::placeFiles (const juce::StringArray& files, juce::Point<double> pos)
-{
-    const auto slots = loadFiles (files);
-    int placed = 0;
-
-    for (int slot : slots)
-    {
-        // Spread several drops in a small spiral around the drop point.
-        const double angle = placed * 2.4;
-        const double r = placed == 0 ? 0.0 : 0.08 + 0.012 * placed;
-        field.addPlayer (pos.x + r * std::cos (angle) / field.getAspectRatio(), pos.y + r * std::sin (angle), slot);
-        ++placed;
-    }
-
-    fieldView.repaint();
+    loadAsync (paths, juce::Point<double> (0.5, 0.5));
 }
 
 void MainComponent::removeSample (int slot)
@@ -419,6 +410,8 @@ void MainComponent::showMessage (const juce::String& text)
 
 void MainComponent::timerCallback()
 {
+    shelf.setPending (loader.pending());
+
     // Stem files are named after the sample each player plays.
     if (stems.isRecording())
         for (const auto& p : field.getPlayers())

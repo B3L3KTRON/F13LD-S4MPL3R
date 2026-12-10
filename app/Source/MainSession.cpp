@@ -199,14 +199,31 @@ bool MainComponent::writeSession (const juce::File& file)
 bool MainComponent::applySession (const SessionData& session, const juce::File& sessionFile)
 {
     // 1. Empty the field and the shelf.
+    morphing = false;
     field.clear();
     for (int slot = 0; slot < pool.size(); ++slot)
         if (pool.get (slot) != nullptr)
             removeSample (slot);
 
-    // 2. Load the samples, remembering where each old slot went.
-    std::map<int, int> slotMap;
-    juce::StringArray missing;
+    // 2. Load the samples in the background, remembering where each old slot goes.
+    struct Pending
+    {
+        SessionData session;
+        std::map<int, int> slotMap;
+        juce::StringArray missing;
+        int remaining = 0;
+    };
+
+    auto state = std::make_shared<Pending>();
+    state->session = session;
+    state->remaining = static_cast<int> (session.samples.size());
+    showMessage ("Opening session: loading " + juce::String (state->remaining) + " samples...");
+
+    if (state->remaining == 0)
+    {
+        finishSessionLoad (state->session, state->slotMap, state->missing);
+        return true;
+    }
 
     for (const auto& e : session.samples)
     {
@@ -216,15 +233,37 @@ bool MainComponent::applySession (const SessionData& session, const juce::File& 
         if (! file.existsAsFile() && sessionFile != juce::File())
             file = sessionFile.getParentDirectory().getChildFile (juce::File (e.path).getFileName());
 
-        const int slot = file.existsAsFile() ? loadIntoPool (file, e.sliceStart, e.sliceEnd) : -1;
-        if (slot >= 0)
-            slotMap[e.slot] = slot;
-        else
-            missing.addIfNotAlreadyThere (juce::File (e.path).getFileName());
+        auto finishOne = [this, state]
+        {
+            if (--state->remaining == 0)
+                finishSessionLoad (state->session, state->slotMap, state->missing);
+        };
+
+        if (! file.existsAsFile())
+        {
+            state->missing.addIfNotAlreadyThere (juce::File (e.path).getFileName());
+            finishOne();
+            continue;
+        }
+
+        const int oldSlot = e.slot;
+        loader.load ({ file, e.sliceStart, e.sliceEnd, false },
+                     [this, state, oldSlot, finishOne, name = e.path] (std::vector<f13ld::SampleRef> samples, const juce::String&)
+                     {
+                         const auto slots = addToPool (samples);
+                         if (! slots.empty())
+                             state->slotMap[oldSlot] = slots.front();
+                         else
+                             state->missing.addIfNotAlreadyThere (juce::File (name).getFileName());
+                         finishOne();
+                     });
     }
 
-    shelf.refresh();
+    return true;
+}
 
+void MainComponent::finishSessionLoad (const SessionData& session, const std::map<int, int>& slotMap, const juce::StringArray& missing)
+{
     // 3. Point players at the new slots; players whose sample is missing are left out.
     auto remap = [&slotMap] (f13ld::FieldModel::State st)
     {
@@ -257,10 +296,8 @@ bool MainComponent::applySession (const SessionData& session, const juce::File& 
     redoStack.clear();
     afterFieldChange();
 
-    if (! missing.isEmpty())
-        showMessage ("Missing samples: " + missing.joinIntoString (", "));
-
-    return true;
+    showMessage (missing.isEmpty() ? juce::String ("Session open")
+                                   : "Missing samples: " + missing.joinIntoString (", "));
 }
 
 bool MainComponent::readSession (const juce::File& file)

@@ -24,13 +24,23 @@ public:
     /** Call after the pool changed. */
     void refresh();
 
+    /** SLICE: files dropped from now on are cut at their attacks. */
+    bool isSliceMode() const noexcept { return sliceToggle.getToggleState(); }
+    /** Samples still loading in the background (shown in the header). */
+    void setPending (int count);
+
+    /** Asked to add files (right-click on the shelf). */
+    std::function<void()> onAddFiles;
+
+    void mouseUp (const juce::MouseEvent& e) override;
+
     /** Asked to remove a sample (the owner removes its players and frees it safely). */
     std::function<void (int slot)> onRemove;
 
     void paint (juce::Graphics& g) override;
     void resized() override;
 
-    static constexpr int preferredWidth = 104;
+    static constexpr int preferredWidth = 112;
 
 private:
     class Tile;
@@ -40,6 +50,8 @@ private:
     Theme theme = allThemes()[0];
 
     juce::Viewport viewport;
+    juce::TextButton sliceToggle { "SLICE" }, sortToggle { "A-Z" };
+    int pending = 0;
     std::unique_ptr<Content> content;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SampleShelf)
