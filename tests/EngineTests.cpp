@@ -6,6 +6,7 @@
 #include "f13ld/FieldModel.h"
 #include "f13ld/Recorder.h"
 #include "f13ld/SpscQueue.h"
+#include "f13ld/Sweep.h"
 
 #include <cmath>
 #include <cstring>
@@ -575,6 +576,130 @@ int main()
         rig.pool.collectGarbage (rig.engine.processedCommands());
         CHECK (rig.pool.retiredCount() == 0);
         CHECK (allFinite (out.l));
+    });
+
+
+    run ("radar sweep fires each player once per turn, sample-accurately", []
+    {
+        Sweep sw;
+        sw.activate();
+        sw.setParams (4.0, false, true, 1.0);  // one turn per bar
+        sw.setTarget (0, 3, 0.0);              // 12 o'clock
+        sw.setTarget (1, 5, 0.25);             // 3 o'clock
+        sw.setTargetCount (2);
+
+        const double spb = 24000.0;            // 120 BPM at 48 kHz
+        const int block = 333;
+        std::vector<std::pair<int, long long>> hits;
+        ClockEvent ev[16];
+        double beat = 0.0;
+
+        for (long long start = 0; start < 8 * 24000; start += block)
+        {
+            const double span = block / spb;
+            const int n = sw.collectEvents (beat, span, spb, block, ev, 0, 16);
+            for (int i = 0; i < n; ++i)
+                if (start + ev[i].offset < 8 * 24000)
+                    hits.emplace_back (ev[i].player, start + ev[i].offset);
+            beat += span;
+        }
+
+        CHECK (hits.size() == 4);
+        auto at = [&hits] (int player, long long sample)
+        {
+            for (auto& h : hits)
+                if (h.first == player && std::llabs (h.second - sample) <= 1)
+                    return true;
+            return false;
+        };
+        CHECK (at (3, 0) && at (3, 96000));
+        CHECK (at (5, 24000) && at (5, 120000));
+    });
+
+    run ("pendulum sweep: out and back, turning points fire once", []
+    {
+        Sweep sw;
+        sw.activate();
+        sw.setParams (4.0, true, true, 1.0);
+        sw.setTarget (0, 1, 0.5);
+        sw.setTarget (1, 2, 0.0);
+        sw.setTargetCount (2);
+
+        ClockEvent ev[16];
+        std::vector<double> mid, edge;
+        double beat = 0.0;
+        const double span = 0.125; // many small blocks, edges land on block boundaries
+
+        while (beat < 8.0 - 1.0e-9)
+        {
+            const int n = sw.collectEvents (beat, span, 24000.0, 3000, ev, 0, 16);
+            for (int i = 0; i < n; ++i)
+                (ev[i].player == 1 ? mid : edge).push_back (beat + ev[i].offset / 24000.0);
+            beat += span;
+        }
+
+        CHECK (mid.size() == 4);   // beats 1, 3, 5, 7
+        CHECK (edge.size() == 2);  // beats 0 and 4, never twice
+        CHECK (mid.size() == 4 && std::abs (mid[1] - 3.0) < 1.0e-6);
+    });
+
+    run ("a sweep-triggered player falls silent after its gate", []
+    {
+        Rig rig;
+        const int slot = rig.addSample (makeSine (220.0, 3.0));
+        rig.field.setPlaying (true);
+        const int id = *rig.field.addPlayer (0.5, 0.3, slot);  // straight above the sweep: angle 0
+        const int sw = *rig.field.addSweep (0.5, 0.5);
+        rig.field.setSweepParams (sw, 1, false, true, 0.25);  // 2 s per turn, gate 1/16 note
+        CHECK (rig.field.clockFor (*rig.field.findPlayer (id)) == -1);
+        CHECK (std::abs (rig.field.angleFrom (*rig.field.findSweep (sw), 0.5, 0.3)) < 1.0e-9);
+
+        auto out = render (rig.engine, 1.9);
+        CHECK (peakOf (out.l, 0, 4800) > 0.05f);        // sounding right after the pass
+        CHECK (peakOf (out.l, 14400, 91000) == 0.0f);   // silent from 0.3 s until the next pass
+    });
+
+    run ("step ring: only the steps that are on play", []
+    {
+        Clock clock;
+        clock.activate (3);
+        clock.setDivision (16);
+        Step on;
+        on.on = true;
+        clock.setStep (0, on);
+        clock.setStep (8, on);
+        Step never = on;
+        never.probability = 0;
+        clock.setStep (4, never);
+        clock.setStepMode (true, 16);
+
+        ClockEvent ev[64];
+        const int n = clock.collectEvents (0, 0.0, 8.0, 24000.0, 192000, ev, 0, 64); // two bars
+        CHECK (n == 4);
+        CHECK (n == 4 && ev[0].step == 0 && ev[1].step == 8 && ev[2].step == 16 && ev[3].step == 24);
+    });
+
+    run ("step ring pitch lock: +12 semitones doubles the frequency", []
+    {
+        Rig rig;
+        const int slot = rig.addSample (makeSine (220.0, 4.0));
+        rig.field.setLoopMaxSeconds (3.0);
+        rig.field.setPlaying (true);
+        const int id = *rig.field.addPlayer (0.5, 0.5, slot);
+        rig.field.setPlayerSpeed (id, 1.0);
+        const int k = *rig.field.addStepRing (0.5, 0.5, 2, 1);  // one step per half note
+        Step up;
+        up.on = true;
+        up.semitones = 12.0;
+        rig.field.setClockStep (k, 0, up);
+
+        auto out = render (rig.engine, 0.9);
+        int crossings = 0;
+        for (std::size_t i = 4800 + 1; i < 4800 + 24000; ++i) // 0.5 s window after the attack
+            if ((out.l[i - 1] < 0.0f) != (out.l[i] < 0.0f))
+                ++crossings;
+        std::printf ("    %.1f Hz\n", crossings / 2.0 / 0.5);
+        CHECK (std::abs (crossings / 2.0 / 0.5 - 440.0) < 6.0);
     });
 
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures, failures == 1 ? "" : "s");

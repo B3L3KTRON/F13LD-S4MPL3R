@@ -138,6 +138,40 @@ void Engine::applyCommand (const Command& c) noexcept
         case CommandType::clockSetEuclid:      if (clockOk) clock.setEuclid (c.a, c.b, c.c); break;
         case CommandType::clockSetProbability: if (clockOk) clock.setProbability (c.value); break;
 
+        case CommandType::clockSetStepMode: if (clockOk) clock.setStepMode (c.a != 0, c.b); break;
+
+        case CommandType::clockSetStep:
+            if (clockOk)
+            {
+                Step st;
+                st.on = c.b != 0;
+                st.probability = c.c;
+                st.semitones = c.value;
+                st.level = c.value2;
+                clock.setStep (c.a, st);
+            }
+            break;
+
+        case CommandType::sweepActivate:
+        case CommandType::sweepDeactivate:
+        case CommandType::sweepSetParams:
+        case CommandType::sweepSetTarget:
+        case CommandType::sweepSetTargetCount:
+            if (c.index >= 0 && c.index < maxSweeps)
+            {
+                auto& sw = sweeps[static_cast<std::size_t> (c.index)];
+                switch (c.type)
+                {
+                    case CommandType::sweepActivate:       sw.activate(); break;
+                    case CommandType::sweepDeactivate:     sw.deactivate(); break;
+                    case CommandType::sweepSetParams:      sw.setParams (c.value, c.a != 0, c.b != 0, c.value2); break;
+                    case CommandType::sweepSetTarget:      sw.setTarget (c.a, c.b, c.value); break;
+                    case CommandType::sweepSetTargetCount: sw.setTargetCount (c.a); break;
+                    default: break;
+                }
+            }
+            break;
+
         case CommandType::linkSet:
             if (c.index >= 0 && c.index < maxLinks && c.a >= 0 && c.a < maxPlayers && c.b >= 0 && c.b < maxPlayers && c.a != c.b)
                 links[static_cast<std::size_t> (c.index)] = { true, c.a, c.b, static_cast<LinkType> (c.c) };
@@ -274,9 +308,15 @@ void Engine::processBlock (float* outL, float* outR, int numSamples, float& peak
     int eventCount = 0;
 
     if (playing)
+    {
         for (int i = 0; i < maxClocks; ++i)
             eventCount = clocks[static_cast<std::size_t> (i)].collectEvents (i, beat, beatSpan, samplesPerBeat, numSamples,
                                                                               events.data(), eventCount, maxEventsPerBlock);
+
+        for (auto& sw : sweeps)
+            eventCount = sw.collectEvents (beat, beatSpan, samplesPerBeat, numSamples,
+                                           events.data(), eventCount, maxEventsPerBlock);
+    }
 
     // Insertion sort: stable, in place, never allocates (std::stable_sort may).
     for (int i = 1; i < eventCount; ++i)
@@ -313,9 +353,18 @@ void Engine::processBlock (float* outL, float* outR, int numSamples, float& peak
         renderSegment (pos, ev.offset - pos);
         pos = ev.offset;
 
-        for (auto& p : players)
-            if (p.isActive() && p.getClock() == ev.clock)
-                p.trigger (pool);
+        if (ev.player >= 0 && ev.player < maxPlayers)
+        {
+            auto& p = players[static_cast<std::size_t> (ev.player)];
+            if (p.isActive())
+                p.trigger (pool, static_cast<std::int64_t> (ev.gateBeats * samplesPerBeat), ev.speed, ev.gain);
+        }
+        else
+        {
+            for (auto& p : players)
+                if (p.isActive() && p.getClock() == ev.clock)
+                    p.trigger (pool, -1, ev.speed, ev.gain);
+        }
     }
 
     renderSegment (pos, numSamples - pos);

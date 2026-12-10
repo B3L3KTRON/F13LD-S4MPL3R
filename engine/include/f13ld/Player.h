@@ -49,8 +49,11 @@ public:
     /** True when the voice produces no sound and needs no processing. */
     bool isIdle() const noexcept;
 
-    /** Called by the engine at the exact sample of a clock tick. */
-    void trigger (const PoolView& pool) noexcept;
+    /** Called by the engine at the exact sample of a trigger.
+        gateSamples < 0: keep sounding (clock); otherwise fall silent after that long (sweep).
+        stepSpeed / stepGain: per-step locks from a step ring. */
+    void trigger (const PoolView& pool, std::int64_t gateSamples = -1,
+                  double stepSpeed = 1.0, double stepGain = 1.0) noexcept;
 
     /** Adds this voice to the output from `start` for `n` samples. */
     void render (float* outL, float* outR, int start, int n) noexcept;
@@ -115,6 +118,9 @@ private:
     double speed = 1.0;
     double rate = 1.0;       // speed * source rate / engine rate
     double rateBend = 1.0;   // set per block by links
+    double stepSpeed = 1.0;  // pitch lock of the last trigger
+    double stepGain = 1.0, stepGainTarget = 1.0;
+    std::int64_t holdRemaining = -1; // samples until the gate closes, -1 = hold
 
     static constexpr int numTails = 3;
 

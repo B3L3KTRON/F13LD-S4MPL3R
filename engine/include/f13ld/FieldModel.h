@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace f13ld
@@ -55,7 +56,29 @@ public:
         double radius = 0.18;
         int steps = 1, hits = 1, rotation = 0; // Euclidean pattern; 1/1 = every step
         double probability = 1.0;
+
+        // Step ring: a pattern with per-step locks replaces the Euclidean pattern
+        bool stepMode = false;
+        int stepCount = 16;
+        std::array<Step, Clock::maxSteps> pattern {};
     };
+
+    /** A radar sweep: a line turning around its centre triggers every
+        player in its reach as it passes. Angle around the sweep = time. */
+    struct SweepObject
+    {
+        int id = -1;
+        double x = 0.5, y = 0.5;
+        double radius = 0.32;
+        int bars = 1;            // one turn = bars x 4 beats
+        bool pendulum = false;   // swing out and back instead of turning
+        bool clockwise = true;
+        double gateBeats = 1.0;  // how long a triggered player sounds
+
+        std::vector<std::pair<int, double>> sentTargets; // player, angle
+    };
+
+    static constexpr int maxSweeps = Engine::maxSweeps;
 
     struct Link
     {
@@ -80,6 +103,8 @@ public:
         int players = 0;
         int clocks = 0;
         int zones = 0;
+        int sweeps = 0;
+        int stepRings = 0;
     };
 
     explicit FieldModel (Engine& engine, std::uint64_t sessionSeed = 1);
@@ -100,6 +125,23 @@ public:
 
     std::optional<int> addPlayer (double x, double y, int sampleSlot);
     std::optional<int> addClock (double x, double y, int division);
+    /** A clock in step-ring mode, with a four-on-the-floor starting pattern. */
+    std::optional<int> addStepRing (double x, double y, int division, int stepCount = 16);
+    void setClockStepMode (int id, bool enabled, int stepCount);
+    void setClockStep (int id, int index, const Step& step);
+
+    std::optional<int> addSweep (double x, double y);
+    void removeSweep (int id);
+    void moveSweep (int id, double x, double y);
+    void setSweepRadius (int id, double radius);
+    void setSweepParams (int id, int bars, bool pendulum, bool clockwise, double gateBeats);
+    const std::vector<SweepObject>& getSweeps() const noexcept { return sweeps; }
+    const SweepObject* findSweep (int id) const noexcept;
+
+    /** Angle (0..1, clockwise from 12 o'clock) of a point seen from a sweep. */
+    double angleFrom (const SweepObject& s, double x, double y) const noexcept;
+    bool inSweepReach (const SweepObject& s, const PlayerObject& p) const noexcept;
+
     std::optional<int> addZone (double x, double y, FxType type);
     void removeZone (int id);
     void moveZone (int id, double x, double y);
@@ -167,6 +209,10 @@ public:
 private:
     PlayerObject* findPlayerMutable (int id) noexcept;
     ZoneObject* findZoneMutable (int id) noexcept;
+    SweepObject* findSweepMutable (int id) noexcept;
+    void sendSweepParams (const SweepObject& s);
+    void sendClockPattern (const ClockObject& k);
+    void syncSweeps();
     ClockObject* findClockMutable (int id) noexcept;
     int freePlayerSlot() const noexcept;
     int freeClockSlot() const noexcept;
@@ -185,6 +231,7 @@ private:
     std::vector<PlayerObject> players;
     std::vector<ClockObject> clocks;
     std::vector<ZoneObject> zones;
+    std::vector<SweepObject> sweeps;
     std::vector<Command> pending;
     std::vector<Link> links;                          // current links (for the UI)
     std::array<Link, Engine::maxLinks> sentLinks {};  // what the engine holds per slot
